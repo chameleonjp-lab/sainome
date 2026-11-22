@@ -128,6 +128,20 @@ const { checkShareAcceptance } = require('./share-visibility-check.cjs');
     await mobilePage.clock.install();
     await mobilePage.goto(origin);
     await mobilePage.waitForFunction(()=>document.querySelector('#language-select').options.length===15);
+    for (const viewport of [{width:393,height:852},{width:320,height:568},{width:852,height:393}]) {
+      await mobilePage.setViewportSize(viewport);
+      const placement = await mobilePage.evaluate(() => {
+        const picker = document.querySelector('#language-select').getBoundingClientRect();
+        const topLine = document.querySelector('.home-topline').getBoundingClientRect();
+        const title = document.querySelector('#game-title').getBoundingClientRect();
+        return picker.width > 0 && picker.height >= 44 &&
+          Math.abs(picker.left - topLine.left) <= 1 &&
+          Math.abs(picker.top - topLine.top) <= 1 &&
+          picker.right <= topLine.right + 1 && picker.bottom <= title.top;
+      });
+      assert.equal(placement,true,'home language picker stays left-aligned and above the title: '+viewport.width);
+    }
+    await mobilePage.setViewportSize({width:393,height:852});
     await checkShareAcceptance(mobilePage, languages, browserType.name());
     assert.deepEqual(mobileErrors, []);
     await mobile.close();

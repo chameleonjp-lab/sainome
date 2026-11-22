@@ -30,9 +30,11 @@ export function languageFromLocale(locale) {
   const parts = tag.split('-');
   const base = parts[0];
   if (base === 'zh') {
-    if (parts.includes('hant')) return 'zh-Hant';
-    if (parts.includes('hans')) return 'zh-Hans';
-    return parts.some((part) => ['tw', 'hk', 'mo'].includes(part)) ? 'zh-Hant' : 'zh-Hans';
+    const extension = parts.findIndex((part, index) => index > 0 && part.length === 1);
+    const core = extension < 0 ? parts : parts.slice(0, extension);
+    const script = core.find((part) => part === 'hans' || part === 'hant');
+    if (script) return script === 'hant' ? 'zh-Hant' : 'zh-Hans';
+    return core.some((part) => ['tw', 'hk', 'mo'].includes(part)) ? 'zh-Hant' : 'zh-Hans';
   }
   if (base === 'pt') return 'pt-BR';
   return isSupportedLanguage(base) ? base : null;
