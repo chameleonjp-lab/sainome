@@ -1661,7 +1661,9 @@ function scheduleCountdown(runId) {
         showHomeStartError('ゲームを開始できませんでした。もう一度お試しください。');
         return;
       }
-      message.textContent = t('盤面に沿って斜めにフリック');
+
+      void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
+            message.textContent = t('盤面に沿って斜めにフリック');
       canvas.focus({ preventScroll: true });
       return;
     }
