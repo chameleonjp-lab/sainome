@@ -16,12 +16,19 @@ test('結果画面に押しやすい共有ボタンと状態表示がある', ()
   assert.match(css, /\.share-button\s*\{[^}]*min-height:\s*52px/s);
 });
 
-test('表示中の結果とURLだけを共有処理へ渡す', () => {
-  assert.match(main, /snapshot\.screen !== SCREEN_PHASES\.RESULT/);
-  assert.match(main, /createResultShareContent\(\{/);
-  assert.match(main, /result: snapshot\.result/);
-  assert.match(main, /pageUrl: SAINOME_GAME_URL/);
-  assert.match(main, /shareOnX\(content\)/);
+test('表示中の結果とゲームURLから画像共有し、従来のX共有へフォールバックできる', () => {
+  const buildContent = main.match(/function getImageShareContent\(result\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(buildContent);
+  assert.match(buildContent, /createResultShareContent\(\{\s*result,/);
+  assert.match(buildContent, /pageUrl: SAINOME_GAME_URL/);
+
+  const handler = main.match(/async function handleResultShare\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(handler);
+  assert.match(handler, /snapshot\.screen !== SCREEN_PHASES\.RESULT\s*\|\| !snapshot\.result/);
+  assert.match(handler, /const content = getImageShareContent\(snapshot\.result\);\s*const status = await shareResultImage\(content, shareOnX\);/);
+  assert.match(handler, /flow\.getSnapshot\(\)\.result === snapshot\.result/);
+
+  assert.match(main, /const content = getImageShareContent\(snapshot\.result\);\s*prepareResultImage\(\{[\s\S]*?\}, content\);/);
 });
 
 test('共有中の連打を止め、すべての結果を画面へ通知する', () => {

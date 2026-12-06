@@ -51,6 +51,9 @@ async function checkShareButton(page, selector, { language, screen, engine, scre
   await page.mouse.move(0, 0); await page.mouse.up();
   assert.equal(pressed.background, 'rgb(0, 0, 0)', 'pressed stays black');
   assert.equal(pressed.color, 'rgb(255, 255, 255)', 'pressed stays white');
+  if (screen === 'result') {
+    await page.waitForFunction(() => document.querySelector('#result-image-save')?.getAttribute('href')?.startsWith('blob:'));
+  }
   const before = await page.evaluate(() => globalThis.__shareIntents.length);
   await button.tap();
   await page.waitForFunction(count => globalThis.__shareIntents.length === count + 1, before);
