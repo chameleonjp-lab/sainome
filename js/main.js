@@ -38,6 +38,8 @@ import {
 import { clearResultImage, prepareResultImage, shareResultImage } from './result-image.js';
 import { PlayerProfile, validatePlayerName } from './player-profile.js';
 import { captureRankingRun, clearAcceptedRankingState } from './ranking-run.js';
+import { START_RECEIPT_BATCH_V2, createSainomeStartAccountingV2 } from './start-accounting-v2.js';
+import { createReceiptResultQueue, normalizeReceiptOwner } from './receipt-owner-v2.js';
 import {
   RankingClient
 } from './ranking-client.js';
@@ -61,8 +63,8 @@ import {
 } from './supabase-config.js';
 import { checkWebGL2Support } from './webgl-support.js';
 import {
-  GAME_STATE_VERSION,
-  GameStateStorage
+  GAME_STATE_VERSION, GAME_STATE_RECEIPT_VERSION,
+  ReceiptSeparatedGameStateStorage
 } from './game-state-storage.js';
 import { MotionPreferences } from './motion-preferences.js';
 import { isReleaseDiagnosticsEnabled } from './release-diagnostics.js';
@@ -169,7 +171,10 @@ const soundEffects = new SoundEffects();
 const bestRecords = new BestRecords();
 const playerProfile = new PlayerProfile();
 const pendingRankingSubmissions = new PendingRankingSubmissions();
-const gameStateStorage = new GameStateStorage();
+const receiptMarker = 'sainome-receipt-owner-v2-used';
+const gameStateStorage = new ReceiptSeparatedGameStateStorage({
+  hadReceipt:()=>{try{return localStorage.getItem(receiptMarker)==='1';}catch{return false;}}
+});
 const pendingRankingChannel = createPendingRankingChannel();
 const gameStateChannel = createGameStateChannel();
 let rankingClient = null;
@@ -200,6 +205,46 @@ let latestRecordOutcome = null;
 let latestRankingSubmission = null;
 let activePlayTicket = null;
 let activeRankingRun = null;
+let activeReceiptOwner = null;
+let receiptRuntime = null;
+let receiptTimer = null;
+
+function getReceiptRuntime() {
+  if (receiptRuntime) return receiptRuntime;
+  if (!rankingClient || !globalThis.indexedDB || !globalThis.IDBKeyRange || !globalThis.crypto?.randomUUID) return null;
+  try {
+    const adapter = createSainomeStartAccountingV2({
+      indexedDB, keyRange:IDBKeyRange, storage:localStorage, uuid:()=>crypto.randomUUID(),
+      rpc:(method,args)=>rankingClient.sendStartReceiptV2(method,args),
+      online:()=>!isBrowserOffline(), report:error=>console.error(error),
+    });
+    const pending = createReceiptResultQueue({storage:localStorage,
+      finish:args=>adapter.finish(args), report:error=>console.error(error)});
+    receiptRuntime = {adapter,pending};
+    return receiptRuntime;
+  } catch (error) { console.error(error); return null; }
+}
+function recoverReceiptTransport({early=false}={}) {
+  let known=false;
+  try {known=localStorage.getItem(receiptMarker)==='1';} catch {}
+  if (!known && !activeReceiptOwner) return;
+  if (receiptTimer===null) receiptTimer=window.setInterval(()=>recoverReceiptTransport(),5000);
+  const r=getReceiptRuntime();
+  // Automatic lifecycle activity is limited to starts, never ranked results.
+  if (r) void r.adapter.drain(early);
+}
+
+function ensureOwnedReceipt(owner) {
+  if (!owner) return;
+  const runtime=getReceiptRuntime();
+  if (!runtime) return;
+  try {localStorage.setItem(receiptMarker,'1');} catch (error) {console.error(error);}
+  if (receiptTimer===null) receiptTimer=window.setInterval(()=>recoverReceiptTransport(),5000);
+  void runtime.adapter.journal(owner).catch(error=>console.error(error));
+}
+window.addEventListener('pageshow',()=>recoverReceiptTransport());
+window.addEventListener('pagehide',()=>recoverReceiptTransport({early:true}));
+document.addEventListener('visibilitychange',()=>recoverReceiptTransport({early:document.hidden}));
 let rankingRunId = 0;
 let stageImpactAnimation = null;
 let pendingRankingRetryCursor = 0;
@@ -441,10 +486,18 @@ function renderRecoveryRecords(snapshot) {
     : t('保全データの読み取りに失敗しました。削除操作は停止しています。');
 }
 
+function receiptRankingQueue() {
+  try {
+    if(localStorage.getItem(receiptMarker)!=='1' && !activeReceiptOwner)return null;
+    return getReceiptRuntime()?.pending??null;
+  } catch (error) {console.error(error);return null;}
+}
+
 async function renderPendingRankingPanel(message = '') {
   const snapshot = await pendingRankingSubmissions.refresh();
   const hasRecovery = hasRecoveryRecords(snapshot);
-  if (snapshot.count === 0 && !hasRecovery) {
+  const receiptCounts=receiptRankingQueue()?.counts()??{ready:0,terminal:0};
+  if (snapshot.count === 0 && !hasRecovery && receiptCounts.ready===0 && receiptCounts.terminal===0) {
     pendingRankingPanel.hidden = true;
     pendingRankingStatus.textContent = '';
     pendingRankingRetry.hidden = true;
@@ -476,8 +529,10 @@ async function renderPendingRankingPanel(message = '') {
       t('恒久拒否として隔離した記録{0}件は、再送せず保全しています', { 0: snapshot.quarantineCount })
     );
   }
+  if (receiptCounts.ready>0) statuses.push(t('未送信のランキング記録を{0}件、端末に保存しています。ゲームはこのまま遊べます', {0:receiptCounts.ready}));
+  if (receiptCounts.terminal>0) statuses.push(t('恒久拒否として隔離した記録{0}件は、再送せず保全しています', {0:receiptCounts.terminal}));
   pendingRankingStatus.textContent = statuses.join(t('。'));
-  pendingRankingRetry.hidden = snapshot.count === 0;
+  pendingRankingRetry.hidden = snapshot.count === 0 && receiptCounts.ready===0;
   pendingRankingRetry.disabled = pendingRankingRetryFlight.active;
   pendingRankingRetry.textContent = pendingRankingRetryFlight.active
     ? t('再送中…')
@@ -567,7 +622,9 @@ async function retryStoredRankingSubmissions() {
   try {
     const flight = await pendingRankingRetryFlight.run(async () => {
       const initial = await pendingRankingSubmissions.refresh();
-      if (initial.count === 0) return '';
+      const receiptQueue=receiptRankingQueue();
+      const receiptBefore=receiptQueue?.counts()??{ready:0,terminal:0};
+      if (initial.count === 0 && receiptBefore.ready===0) return '';
       if (isBrowserOffline()) {
         return t('現在オフラインのため送信を開始しません。接続後に「未送信記録を再送」を押してください');
       }
@@ -575,6 +632,12 @@ async function retryStoredRankingSubmissions() {
         return t('ランキングへ接続できないため、未送信記録を端末に保持しています');
       }
 
+      if (receiptBefore.ready>0) {
+        await receiptQueue.drain();
+        const after=receiptQueue.counts();
+        if (after.ready!==receiptBefore.ready||after.terminal!==receiptBefore.terminal) notifyPendingRankingChange();
+      }
+      if (initial.count===0) return '';
       const batchSize = Math.min(MAX_MANUAL_PENDING_RETRIES, initial.items.length);
       const startIndex = pendingRankingRetryCursor % initial.items.length;
       const batch = Array.from({ length: batchSize }, (_, offset) =>
@@ -1000,11 +1063,12 @@ function enqueueGameStateOperation(action) {
 
 function createPersistedGameState(snapshot) {
   return {
-    version: GAME_STATE_VERSION,
+    version: activeReceiptOwner ? GAME_STATE_RECEIPT_VERSION : GAME_STATE_VERSION,
     savedAt: Date.now(),
     displayName: activeRankingRun?.displayName ?? activePlayerName,
     playTicket: activePlayTicket,
     rankingRun: activeRankingRun,
+    ...(activeReceiptOwner ? {receiptOwner:activeReceiptOwner} : {}),
     game: snapshot
   };
 }
@@ -1048,7 +1112,7 @@ async function clearGameState(expectedSerialized = null) {
 
 async function clearAcceptedRankingGameState(submission) {
   try {
-    const result = await enqueueGameStateOperation(() => clearAcceptedRankingState(gameStateStorage, submission));
+    const result = await enqueueGameStateOperation(() => clearAcceptedRankingState(gameStateStorage.legacy, submission));
     if (result.status === 'removed' && savedGameRecovery?.serialized === result.serialized) {
       savedGameRecovery = null;
       renderGameRecovery();
@@ -1058,11 +1122,22 @@ async function clearAcceptedRankingGameState(submission) {
 }
 
 async function clearFinishedGameState() {
+  return clearFinishedOwner(null,()=>{
+    const expectedSerialized = savedGameRecovery?.serialized ?? null;
+    return expectedSerialized;
+  });
+}
+async function clearReceiptFinishedGameState(owner) {
+  return clearFinishedOwner(owner,()=>savedGameRecovery?.serialized??null);
+}
+async function clearFinishedOwner(expectedReceiptOwner,expectedReceiptSnapshot) {
   let result;
   try {
     result = await enqueueGameStateOperation(() => {
-      const expectedSerialized = savedGameRecovery?.serialized ?? null;
+      const expectedSerialized=expectedReceiptSnapshot();
       if (!expectedSerialized) return { status: 'not-found' };
+      const savedOwner=savedGameRecovery?.state?.receiptOwner?.id??null;
+      if (savedOwner!==(expectedReceiptOwner?.id??null)) return {status:'conflict'};
       return gameStateStorage.clear({ expectedSerialized });
     });
   } catch (error) {
@@ -1220,6 +1295,8 @@ async function resumeSavedGame() {
     activePlayerName = saved.displayName;
     activePlayTicket = saved.playTicket;
     activeRankingRun = saved.rankingRun;
+    activeReceiptOwner = saved.receiptOwner ?? null;
+    ensureOwnedReceipt(activeReceiptOwner);
     playerNameInput.value = saved.displayName;
     applyModeLabels(mode);
     resetHudDisplay(mode);
@@ -1345,7 +1422,8 @@ const gameCallbacks = {
       result: next.result,
       persisted: true,
       pendingSaveCode: null,
-      canSubmit: Boolean(activePlayerName)
+      canSubmit: Boolean(activePlayerName) && !activeReceiptOwner,
+      ...(activeReceiptOwner ? {receiptOwner:activeReceiptOwner} : {})
     });
     latestRankingSubmission = provisional;
     clearRankingRows();
@@ -1353,6 +1431,34 @@ const gameCallbacks = {
     renderRankingStorageWarning(null);
     resultRankingStatus.textContent = t('記録を端末へ保存しています…');
     setResultRankingRetryAction(null);
+    if (activeReceiptOwner) {
+      const owner=activeReceiptOwner;
+      const ownerRuntime=getReceiptRuntime();
+      void (async()=>{
+        // Guest and named starts both need a durable receipt before clearing active save.
+        if (!ownerRuntime || !await ownerRuntime.adapter.journal(owner)) return false;
+        if (owner.displayName !== null && !ownerRuntime.pending.preserve(owner,next.result.score)) return false;
+        recoverReceiptTransport();
+        await clearReceiptFinishedGameState(owner);
+        return true;
+      })().then(durable=>{
+        if (!durable) {
+          resultRankingStatus.textContent=t('プレイ状態を端末へ保存できません。画面を閉じないでください');
+        } else if (latestRankingSubmission===provisional) {
+          notifyPendingRankingChange();
+          void renderPendingRankingPanel();
+          void syncResultRanking(provisional,{submit:false}).then(()=>{
+            if (isCurrentRankingSubmission(provisional)&&ownerRuntime.pending.counts({only:owner.id}).ready>0) {
+              setResultRankingRetryAction('receipt-submit',t('記録を再送する'));
+            }
+          });
+        }
+      }).catch(error=>{
+        console.error(error);
+        resultRankingStatus.textContent=t('プレイ状態を端末へ保存できません。画面を閉じないでください');
+      }).finally(()=>setStartPending(false));
+      return;
+    }
     // Preserve the immutable finalized request before removing its active save.
     // Ranking network I/O runs independently inside preserveFinishedRanking.
     const gameStateCleanup = preserveFinishedRanking(provisional).then((prepared) => {
@@ -1454,6 +1560,8 @@ async function recreateWebGLGame() {
       activePlayerName = saved.displayName;
       activePlayTicket = saved.playTicket;
       activeRankingRun = saved.rankingRun;
+    activeReceiptOwner = saved.receiptOwner ?? null;
+    ensureOwnedReceipt(activeReceiptOwner);
       playerNameInput.value = saved.displayName;
       applyModeLabels(mode);
       resetHudDisplay(mode);
@@ -1677,14 +1785,20 @@ function scheduleCountdown(runId) {
     renderFlow(transition.snapshot);
 
     if (transition.started) {
+      // Sample the actual start timestamp before startSession's synchronous save callback.
+      if (activeReceiptOwner) activeReceiptOwner = normalizeReceiptOwner({...activeReceiptOwner,startedAt:Date.now()});
       if (!game.startSession()) {
         cancelCountdown();
         activePlayTicket = null;
+        activeReceiptOwner = null;
         showHomeStartError('ゲームを開始できませんでした。もう一度お試しください。');
         return;
       }
 
+      if (activeReceiptOwner) ensureOwnedReceipt(activeReceiptOwner);
+      else {
       void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
+      }
             message.textContent = t('盤面に沿って斜めにフリック');
       canvas.focus({ preventScroll: true });
       return;
@@ -1766,7 +1880,12 @@ async function startRound() {
   // 通信に失敗してもゲーム自体は開始し、結果画面で送信を再試行できる。
   activePlayTicket = null;
   activeRankingRun = captureRankingRun(roundPlayerName, roundMode.id);
-  if (rankingClient && roundPlayerName) {
+  activeReceiptOwner = null;
+  if (START_RECEIPT_BATCH_V2 && getReceiptRuntime()) {
+    activeReceiptOwner=normalizeReceiptOwner({kind:'receipt-v2', id:crypto.randomUUID(), startedAt:0,
+      displayName:activeRankingRun?.displayName??null, submissionId:activeRankingRun?.submissionId??null},roundMode.id);
+  }
+  if (!activeReceiptOwner && rankingClient && roundPlayerName) {
     void rankingClient.startPlay({
       displayName: roundPlayerName,
       modeId: roundMode.id
@@ -1950,7 +2069,26 @@ resultRankingRetry.addEventListener('click', () => {
     !latestRankingSubmission
     || !isCurrentRankingSubmission(latestRankingSubmission)
   ) return;
-  if (resultRankingRetryAction === 'ranking') {
+  if (resultRankingRetryAction === 'receipt-submit') {
+    const selected=latestRankingSubmission;
+    const queue=receiptRankingQueue();
+    const id=selected.receiptOwner?.id;
+    if (!id||!queue||rankingPendingRunIds.has(selected.runId)) return;
+    if (isBrowserOffline()) {
+      resultRankingStatus.textContent=t('現在オフラインのため記録を送信できません。接続後に「記録を再送する」を押してください');
+      return;
+    }
+    setRankingPending(selected,true);
+    void queue.drain({only:id}).then(async()=>{
+      setRankingPending(selected,false);
+      notifyPendingRankingChange();
+      await renderPendingRankingPanel();
+      await syncResultRanking(selected,{submit:false});
+      if(isCurrentRankingSubmission(selected)&&queue.counts({only:id}).ready>0){
+        setResultRankingRetryAction('receipt-submit',t('記録を再送する'));
+      }
+    }).finally(()=>setRankingPending(selected,false));
+  } else if (resultRankingRetryAction === 'ranking') {
     void syncResultRanking(latestRankingSubmission, { submit: false });
   } else if (resultRankingRetryAction === 'cleanup') {
     void retryAcceptedResultCleanup(latestRankingSubmission);
