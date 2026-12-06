@@ -35,6 +35,7 @@ import {
   RESULT_SHARE_STATUSES,
   shareOnX
 } from './result-share.js';
+import { clearResultImage, prepareResultImage, shareResultImage } from './result-image.js';
 import { PlayerProfile, validatePlayerName } from './player-profile.js';
 import { captureRankingRun, clearAcceptedRankingState } from './ranking-run.js';
 import {
@@ -1516,6 +1517,7 @@ function renderFlow(snapshot = flow.getSnapshot()) {
   countdownScreen.hidden = snapshot.screen !== SCREEN_PHASES.COUNTDOWN;
   pauseScreen.hidden = snapshot.screen !== SCREEN_PHASES.PAUSED;
   resultScreen.hidden = snapshot.screen !== SCREEN_PHASES.RESULT;
+  if (resultScreen.hidden) clearResultImage();
   pauseButton.hidden = snapshot.screen !== SCREEN_PHASES.PLAYING;
   playNote.hidden = snapshot.screen !== SCREEN_PHASES.PLAYING;
 
@@ -1536,7 +1538,21 @@ function renderFlow(snapshot = flow.getSnapshot()) {
     resultPlayerName.textContent = (latestRankingSubmission?.displayName ?? activePlayerName) || t('名前なし');
     resultScore.textContent = numberFormatter.format(snapshot.result.score);
     resultCleared.textContent = numberFormatter.format(snapshot.result.clearedDice);
-    if (latestRecordOutcome) renderResultRecord(latestRecordOutcome);
+    if (latestRecordOutcome) {
+      renderResultRecord(latestRecordOutcome);
+      const content = getImageShareContent(snapshot.result);
+      prepareResultImage({
+        title: t('サイノメ'),
+        mode: resultKicker.textContent,
+        result: t('結果'),
+        scoreLabel: t('SCORE'),
+        score: resultScore.textContent,
+        record: resultRecordMessage.textContent,
+        best: [t('自己ベスト'), resultBestScore.textContent].join(' · '),
+        cleared: [t('消した数'), resultCleared.textContent].join(' · '),
+        warning: resultRecordWarning.hidden ? '' : resultRecordWarning.textContent.trim()
+      }, content);
+    }
   }
 }
 
@@ -1580,6 +1596,15 @@ async function handleHomeShare() {
   }
 }
 
+function getImageShareContent(result) {
+  return createResultShareContent({
+    result,
+    recordMessage: formatRecordMessage(latestRecordOutcome),
+    pageUrl: SAINOME_GAME_URL,
+    formatNumber: (value) => numberFormatter.format(value)
+  });
+}
+
 async function handleResultShare() {
   const snapshot = flow.getSnapshot();
   if (
@@ -1593,20 +1618,17 @@ async function handleResultShare() {
   resultShareStatus.textContent = '';
 
   try {
-    const content = createResultShareContent({
-      result: snapshot.result,
-      recordMessage: formatRecordMessage(latestRecordOutcome),
-      pageUrl: SAINOME_GAME_URL,
-      formatNumber: (value) => numberFormatter.format(value)
-    });
-    const status = await shareOnX(content);
+    const content = getImageShareContent(snapshot.result);
+    const status = await shareResultImage(content, shareOnX);
     const messages = {
       opened: t('Xの投稿画面を開きました'),
       [RESULT_SHARE_STATUSES.COPIED]: t('シェア文をコピーしました'),
       [RESULT_SHARE_STATUSES.CANCELLED]: t('共有をキャンセルしました'),
       [RESULT_SHARE_STATUSES.FAILED]: t('コピーできませんでした')
     };
-    renderShareStatus(resultShareStatus, messages[status], status, content);
+    if (messages[status] && flow.getSnapshot().result === snapshot.result) {
+      renderShareStatus(resultShareStatus, messages[status], status, content);
+    }
   } catch (error) {
     console.error(error);
     resultShareStatus.textContent = t('コピーできませんでした');

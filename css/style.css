@@ -1140,3 +1140,21 @@ button:disabled { opacity: .55; }
 .sound-volume input { min-height: 44px; max-width: 180px; }
 .ranking-name { overflow-wrap: anywhere; min-width: 0; }
 .share-copy-fallback { display: block; width: 100%; min-height: 120px; font: inherit; user-select: text; }
+
+.result-image-actions:not([hidden]) {
+  margin-top: .6rem;
+  border-top: 1px solid rgba(130, 165, 212, .36);
+  padding: .8rem 0;
+}
+.result-image-actions summary, .result-image-actions a {
+  min-height: 44px;
+  padding: .65em .3em;
+}
+.result-image-actions a {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  text-decoration: underline;
+  margin-inline-end: .8em;
+}
+.result-image-actions [hidden] { display: none; }
