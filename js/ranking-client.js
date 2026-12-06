@@ -449,6 +449,13 @@ export class RankingClient {
     }
   }
 
+  async sendStartReceiptV2(rpcName, args) {
+    if (rpcName !== 'sainome_start_batch_v2' && rpcName !== 'sainome_finish_receipt_v2') {
+      throw new TypeError('Unknown start receipt RPC');
+    }
+    return this.#rpc(rpcName, args);
+  }
+
   async startPlay({ displayName, modeId }) {
     const expected = Object.freeze({
       displayName: requireDisplayName(displayName),

@@ -1,3 +1,4 @@
+import { normalizeReceiptOwner } from './receipt-owner-v2.js';
 import { normalizeRankingRun } from './ranking-run.js';
 import { getGameMode } from './game-modes.js';
 import {
@@ -10,6 +11,7 @@ import {
 import { validatePlayerName } from './player-profile.js';
 
 export const GAME_STATE_VERSION = 1;
+export const GAME_STATE_RECEIPT_VERSION = 2;
 export const GAME_STATE_DATABASE_NAME = 'sainome-game-state';
 export const GAME_STATE_OBJECT_STORE = 'active-play-v1';
 export const GAME_STATE_DATABASE_VERSION = 1;
@@ -253,8 +255,12 @@ function normalizePlayTicket(value, displayName, modeId) {
 
 export function normalizePersistedGameState(value) {
   const source = requireObject(value, 'persisted game state');
-  if (source.version !== GAME_STATE_VERSION) {
+  if (source.version !== GAME_STATE_VERSION && source.version !== GAME_STATE_RECEIPT_VERSION) {
     throw new RangeError('persisted game state version is invalid');
+  }
+  const ownsReceipt=source.version===GAME_STATE_RECEIPT_VERSION;
+  if (ownsReceipt !== (source.receiptOwner!==undefined)) {
+    throw new RangeError('persisted game state owner does not match format');
   }
   const displayNameResult = validatePlayerName(source.displayName);
   if (source.displayName !== '' && (!displayNameResult.ok || displayNameResult.name !== source.displayName)) {
@@ -262,12 +268,19 @@ export function normalizePersistedGameState(value) {
   }
 
   const game = normalizeGameRuntimeState(source.game);
+  const rankingRun=normalizeRankingRun(source.rankingRun ?? null, {displayName:source.displayName, modeId:game.modeId});
+  const owner=ownsReceipt ? normalizeReceiptOwner(source.receiptOwner,game.modeId) : null;
+  if (owner && (owner.startedAt<=0 || owner.displayName!==(rankingRun?.displayName??null)
+    || owner.submissionId!==(rankingRun?.submissionId??null) || source.playTicket!=null)) {
+    throw new RangeError('persisted receipt owner mismatch');
+  }
   return Object.freeze({
-    version: GAME_STATE_VERSION,
+    version: source.version,
     savedAt: requireSafeInteger(source.savedAt, 'savedAt', { min: 0 }),
     displayName: source.displayName,
     playTicket: normalizePlayTicket(source.playTicket ?? null, source.displayName, game.modeId),
-    rankingRun: normalizeRankingRun(source.rankingRun ?? null, {displayName:source.displayName, modeId:game.modeId}),
+    rankingRun,
+    ...(owner ? {receiptOwner:owner} : {}),
     game
   });
 }
@@ -641,5 +654,77 @@ export class GameStateStorage {
     } catch (error) {
       return Object.freeze({ status: 'unavailable', error });
     }
+  }
+}
+
+// This name does not occur in the shipped v1 build. A cached v1 reader, save
+// or explicitly confirmed discard never touches a receipt-owned game snapshot.
+export const RECEIPT_GAME_STATE_DATABASE_NAME = 'sainome-receipt-active-game-v2';
+
+class IndexedDbReceiptGameStateStorage extends IndexedDbGameStateStorage {
+  constructor({indexedDB}={}) {
+    super({indexedDB,databaseName:RECEIPT_GAME_STATE_DATABASE_NAME});
+  }
+
+  async save(serialized) {
+    const owner=deserializePersistedGameState(serialized).receiptOwner;
+    if (!owner) throw new TypeError('Receipt save owner is required');
+    const db=await this.open();
+    return runTransaction(db,'readwrite',async store=>{
+      const existing=await requestResult(store.get(GAME_STATE_STORAGE_KEY));
+      if (existing!==undefined) {
+        const prior=deserializePersistedGameState(existing.serialized).receiptOwner;
+        if (!prior || prior.id!==owner.id) throw new Error('Another receipt-owned play is already saved');
+      }
+      const record={key:GAME_STATE_STORAGE_KEY,serialized};
+      await requestResult(store.put(record));
+      return record;
+    });
+  }
+}
+
+export class ReceiptSeparatedGameStateStorage {
+  constructor({legacy=new GameStateStorage(), indexedDB=globalThis.indexedDB, hadReceipt=()=>false}={}) {
+    this.legacy=legacy;
+    this.hadReceipt=hadReceipt;
+    this.receipt=null;
+    if (indexedDB) {
+      try {
+        this.receipt=new GameStateStorage({adapter:new IndexedDbReceiptGameStateStorage({indexedDB})});
+      } catch {}
+    }
+  }
+
+  // New builds always look for the isolated receipt snapshot first. A v1
+  // snapshot saved by a stale parallel tab remains in its original namespace.
+  async load() {
+    if (this.receipt) {
+      const r=await this.receipt.load();
+      if (r.status!=='empty' && (r.status!=='unavailable'||this.hadReceipt()))return r;
+    } else if (this.hadReceipt()) {
+      return Object.freeze({status:'unavailable'});
+    }
+    return this.legacy.load();
+  }
+
+  async save(state) {
+    if (state?.version===GAME_STATE_RECEIPT_VERSION) {
+      return this.receipt ? this.receipt.save(state) : Object.freeze({ok:false,code:'storage-unavailable'});
+    }
+    return this.legacy.save(state);
+  }
+
+  async clear({expectedSerialized=null}={}) {
+    if (typeof expectedSerialized!=='string') return Object.freeze({status:'conflict'});
+    // A malformed snapshot isn't safely identifiable; preserve rather than
+    // clearing an unrelated family, especially if another tab created it.
+    let version;
+    try {version=JSON.parse(expectedSerialized).version;} catch {return Object.freeze({status:'conflict'});}
+    if (version===GAME_STATE_RECEIPT_VERSION){
+      return this.receipt ? this.receipt.clear({expectedSerialized}) : Object.freeze({status:'unavailable'});
+    }
+    return version===GAME_STATE_VERSION
+      ? this.legacy.clear({expectedSerialized})
+      : Object.freeze({status:'conflict'});
   }
 }
