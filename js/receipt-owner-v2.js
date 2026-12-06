@@ -38,11 +38,26 @@ export function createReceiptResultQueue({storage,finish,report=()=>{},now=Date.
     try {for(let i=0;i<storage.length;i++)if(storage.key(i)?.startsWith(prefix))return true;}catch(e){report(e);}
     return false;
   }
-  function drain() {
+  function counts({only=null}={}) {
+    const result={ready:0,terminal:0};
+    try {
+      for(let i=0;i<storage.length;i++){
+        const k=storage.key(i);
+        if(!k?.startsWith(prefix)||(only!==null&&k!==prefix+only))continue;
+        try{
+          const x=JSON.parse(storage.getItem(k));
+          if(!x||normalizeReceiptOwner(x.owner).id!==k.slice(prefix.length))continue;
+          if(x.terminal)result.terminal+=1;else result.ready+=1;
+        }catch(e){report(e);}
+      }
+    } catch(e){report(e);}
+    return result;
+  }
+  function drain({only=null}={}) {
     if(active)return active;
     active=(async()=>{
       const keys=[];
-      for(let i=0;i<storage.length;i++){const k=storage.key(i);if(k?.startsWith(prefix)) keys.push(k);}
+      for(let i=0;i<storage.length;i++){const k=storage.key(i);if(k?.startsWith(prefix)&&(only===null||k===prefix+only)) keys.push(k);}
       let tried=0;
       for(const key of keys){
         const previous=waits.get(key);
@@ -75,5 +90,5 @@ export function createReceiptResultQueue({storage,finish,report=()=>{},now=Date.
     })().catch(report).finally(()=>active=undefined);
     return active;
   }
-  return Object.freeze({preserve,drain,hasPending});
+  return Object.freeze({preserve,drain,hasPending,counts});
 }

@@ -230,7 +230,8 @@ function recoverReceiptTransport({early=false}={}) {
   if (!known && !activeReceiptOwner) return;
   if (receiptTimer===null) receiptTimer=window.setInterval(()=>recoverReceiptTransport(),5000);
   const r=getReceiptRuntime();
-  if (r) void r.adapter.drain(early).then(()=>{if(!early&&!isBrowserOffline())return r.pending.drain();});
+  // Automatic lifecycle activity is limited to starts, never ranked results.
+  if (r) void r.adapter.drain(early);
 }
 
 function ensureOwnedReceipt(owner) {
@@ -242,7 +243,6 @@ function ensureOwnedReceipt(owner) {
   void runtime.adapter.journal(owner).catch(error=>console.error(error));
 }
 window.addEventListener('pageshow',()=>recoverReceiptTransport());
-window.addEventListener('online',()=>recoverReceiptTransport());
 window.addEventListener('pagehide',()=>recoverReceiptTransport({early:true}));
 document.addEventListener('visibilitychange',()=>recoverReceiptTransport({early:document.hidden}));
 let rankingRunId = 0;
@@ -486,10 +486,18 @@ function renderRecoveryRecords(snapshot) {
     : t('保全データの読み取りに失敗しました。削除操作は停止しています。');
 }
 
+function receiptRankingQueue() {
+  try {
+    if(localStorage.getItem(receiptMarker)!=='1' && !activeReceiptOwner)return null;
+    return getReceiptRuntime()?.pending??null;
+  } catch (error) {console.error(error);return null;}
+}
+
 async function renderPendingRankingPanel(message = '') {
   const snapshot = await pendingRankingSubmissions.refresh();
   const hasRecovery = hasRecoveryRecords(snapshot);
-  if (snapshot.count === 0 && !hasRecovery) {
+  const receiptCounts=receiptRankingQueue()?.counts()??{ready:0,terminal:0};
+  if (snapshot.count === 0 && !hasRecovery && receiptCounts.ready===0 && receiptCounts.terminal===0) {
     pendingRankingPanel.hidden = true;
     pendingRankingStatus.textContent = '';
     pendingRankingRetry.hidden = true;
@@ -521,8 +529,10 @@ async function renderPendingRankingPanel(message = '') {
       t('恒久拒否として隔離した記録{0}件は、再送せず保全しています', { 0: snapshot.quarantineCount })
     );
   }
+  if (receiptCounts.ready>0) statuses.push(t('未送信のランキング記録を{0}件、端末に保存しています。ゲームはこのまま遊べます', {0:receiptCounts.ready}));
+  if (receiptCounts.terminal>0) statuses.push(t('恒久拒否として隔離した記録{0}件は、再送せず保全しています', {0:receiptCounts.terminal}));
   pendingRankingStatus.textContent = statuses.join(t('。'));
-  pendingRankingRetry.hidden = snapshot.count === 0;
+  pendingRankingRetry.hidden = snapshot.count === 0 && receiptCounts.ready===0;
   pendingRankingRetry.disabled = pendingRankingRetryFlight.active;
   pendingRankingRetry.textContent = pendingRankingRetryFlight.active
     ? t('再送中…')
@@ -612,7 +622,9 @@ async function retryStoredRankingSubmissions() {
   try {
     const flight = await pendingRankingRetryFlight.run(async () => {
       const initial = await pendingRankingSubmissions.refresh();
-      if (initial.count === 0) return '';
+      const receiptQueue=receiptRankingQueue();
+      const receiptBefore=receiptQueue?.counts()??{ready:0,terminal:0};
+      if (initial.count === 0 && receiptBefore.ready===0) return '';
       if (isBrowserOffline()) {
         return t('現在オフラインのため送信を開始しません。接続後に「未送信記録を再送」を押してください');
       }
@@ -620,6 +632,12 @@ async function retryStoredRankingSubmissions() {
         return t('ランキングへ接続できないため、未送信記録を端末に保持しています');
       }
 
+      if (receiptBefore.ready>0) {
+        await receiptQueue.drain();
+        const after=receiptQueue.counts();
+        if (after.ready!==receiptBefore.ready||after.terminal!==receiptBefore.terminal) notifyPendingRankingChange();
+      }
+      if (initial.count===0) return '';
       const batchSize = Math.min(MAX_MANUAL_PENDING_RETRIES, initial.items.length);
       const startIndex = pendingRankingRetryCursor % initial.items.length;
       const batch = Array.from({ length: batchSize }, (_, offset) =>
@@ -1103,11 +1121,20 @@ async function clearAcceptedRankingGameState(submission) {
   } catch (error) { console.error(error); }
 }
 
-async function clearFinishedGameState(expectedReceiptOwner=null) {
+async function clearFinishedGameState() {
+  return clearFinishedOwner(null,()=>{
+    const expectedSerialized = savedGameRecovery?.serialized ?? null;
+    return expectedSerialized;
+  });
+}
+async function clearReceiptFinishedGameState(owner) {
+  return clearFinishedOwner(owner,()=>savedGameRecovery?.serialized??null);
+}
+async function clearFinishedOwner(expectedReceiptOwner,expectedReceiptSnapshot) {
   let result;
   try {
     result = await enqueueGameStateOperation(() => {
-      const expectedSerialized = savedGameRecovery?.serialized ?? null;
+      const expectedSerialized=expectedReceiptSnapshot();
       if (!expectedSerialized) return { status: 'not-found' };
       const savedOwner=savedGameRecovery?.state?.receiptOwner?.id??null;
       if (savedOwner!==(expectedReceiptOwner?.id??null)) return {status:'conflict'};
@@ -1395,7 +1422,8 @@ const gameCallbacks = {
       result: next.result,
       persisted: true,
       pendingSaveCode: null,
-      canSubmit: Boolean(activePlayerName) && !activeReceiptOwner
+      canSubmit: Boolean(activePlayerName) && !activeReceiptOwner,
+      ...(activeReceiptOwner ? {receiptOwner:activeReceiptOwner} : {})
     });
     latestRankingSubmission = provisional;
     clearRankingRows();
@@ -1411,13 +1439,19 @@ const gameCallbacks = {
         if (!ownerRuntime || !await ownerRuntime.adapter.journal(owner)) return false;
         if (owner.displayName !== null && !ownerRuntime.pending.preserve(owner,next.result.score)) return false;
         recoverReceiptTransport();
-        await clearFinishedGameState(owner);
+        await clearReceiptFinishedGameState(owner);
         return true;
       })().then(durable=>{
         if (!durable) {
           resultRankingStatus.textContent=t('プレイ状態を端末へ保存できません。画面を閉じないでください');
         } else if (latestRankingSubmission===provisional) {
-          void syncResultRanking(provisional,{submit:false});
+          notifyPendingRankingChange();
+          void renderPendingRankingPanel();
+          void syncResultRanking(provisional,{submit:false}).then(()=>{
+            if (isCurrentRankingSubmission(provisional)&&ownerRuntime.pending.counts({only:owner.id}).ready>0) {
+              setResultRankingRetryAction('receipt-submit',t('記録を再送する'));
+            }
+          });
         }
       }).catch(error=>{
         console.error(error);
@@ -2035,7 +2069,26 @@ resultRankingRetry.addEventListener('click', () => {
     !latestRankingSubmission
     || !isCurrentRankingSubmission(latestRankingSubmission)
   ) return;
-  if (resultRankingRetryAction === 'ranking') {
+  if (resultRankingRetryAction === 'receipt-submit') {
+    const selected=latestRankingSubmission;
+    const queue=receiptRankingQueue();
+    const id=selected.receiptOwner?.id;
+    if (!id||!queue||rankingPendingRunIds.has(selected.runId)) return;
+    if (isBrowserOffline()) {
+      resultRankingStatus.textContent=t('現在オフラインのため記録を送信できません。接続後に「記録を再送する」を押してください');
+      return;
+    }
+    setRankingPending(selected,true);
+    void queue.drain({only:id}).then(async()=>{
+      setRankingPending(selected,false);
+      notifyPendingRankingChange();
+      await renderPendingRankingPanel();
+      await syncResultRanking(selected,{submit:false});
+      if(isCurrentRankingSubmission(selected)&&queue.counts({only:id}).ready>0){
+        setResultRankingRetryAction('receipt-submit',t('記録を再送する'));
+      }
+    }).finally(()=>setRankingPending(selected,false));
+  } else if (resultRankingRetryAction === 'ranking') {
     void syncResultRanking(latestRankingSubmission, { submit: false });
   } else if (resultRankingRetryAction === 'cleanup') {
     void retryAcceptedResultCleanup(latestRankingSubmission);
