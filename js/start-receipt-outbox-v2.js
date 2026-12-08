@@ -72,12 +72,16 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
     },
     settle(sent, data, now, random) {
       return tx(async(m)=>{
-        const s=await request(m.get('s'));if(!s||s.owner!==sent.owner) return false;
+        const s=await request(m.get('s'));if(!s||s.owner!==sent.owner||s.producer!==sent.producer) return false;
         s.owner=null;s.leaseUntil=0;
-        const ack=data?.accepted_through;
-        if(data?.status==='accepted' && Number.isSafeInteger(ack) && ack>=s.ack && ack<=s.last) {
+        const serverAck=data?.accepted_through;
+        if(data?.status==='accepted' && Number.isSafeInteger(serverAck) && serverAck>=s.ack && serverAck<=s.last) {
+          const lastSent=sent.rows.at(-1).seq;
+          // Another tab can append while this packet is in flight. Only this packet
+          // can prove its own prefix, even if the reply exposes a higher cursor.
+          const ack=Math.min(serverAck,lastSent);
           const progressed=ack>s.ack; const complete=ack>=s.last;
-          const partial=ack<sent.rows.at(-1).seq;
+          const partial=ack<lastSent;
           s.ack=ack;
           if(progressed)s.lastAcceptedAt=now;
           s.failures=partial?s.failures+1:0;

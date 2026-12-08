@@ -8,7 +8,7 @@
     "check:release-syntax": "node scripts/check-syntax.js scripts",
     "build:pages": "node scripts/prepare-github-pages.js",
     "verify:pages": "node scripts/verify-github-pages.js",
-    "test:browser": "node scripts/common-spec-browser-check.cjs"
+    "test:browser": "node scripts/common-spec-browser-check.cjs && node scripts/start-receipt-ack.browser.mjs"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.4",
