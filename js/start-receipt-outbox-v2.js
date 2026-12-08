@@ -56,9 +56,12 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
       return tx(async(m,e)=>{
         const meta=await request(m.get('s'));
         const named=force==='named-result';
+        const early=force===true || named;
+        // Lifecycle flush may start an idle stream, but must not bypass a recent receipt.
+        // An explicit result may need the receipt first; it still respects failure backoff.
         if(!meta || meta.last<=meta.ack || meta.terminal || meta.leaseUntil>now ||
             (!named && meta.lastAcceptedAt!==undefined && now<meta.lastAcceptedAt+minute) ||
-            (meta.due>now && (!force || meta.failures>0))) return null;
+            (meta.due>now && (!early || meta.failures>0))) return null;
         const first=meta.ack+1;
         const rows=await request(e.getAll(keyRange.lowerBound(first),30));
         if(rows.length===0 || rows[0].seq!==first ||

@@ -208,3 +208,20 @@ test('名前付き結果だけは待ち時間中でも開始照合を先に済�
   assert.deepEqual(calls[1].args.p_names, ['サイ']);
   assert.deepEqual(calls[2].args, { p_producer_id: calls[0].args.p_producer_id, p_play_id: named, p_submission_id: submissionId, p_score: 3200 });
 });
+
+test('混雑後の待機は終了時送信でも結果照合でも短縮しない', async () => {
+  const dbName = 'sainome-start-backoff-' + randomUUID();
+  const open = () => createReceiptOutbox({ indexedDB, keyRange: IDBKeyRange, uuid: randomUUID, dbName });
+  const a = open();
+  const t = Date.parse('2026-12-07T15:00:00Z');
+  const id = randomUUID();
+  await a.append(id, t);
+  const first = await a.claim(t, true, 'a');
+  assert.equal(await a.settle(first, { status: 'retry', retry_after_seconds: 75 }, t, () => .5), false);
+  const b = open();
+  assert.equal(await b.claim(t + 74999, true, 'b'), null);
+  assert.equal(await b.claim(t + 74999, 'named-result', 'b'), null);
+  const next = await b.claim(t + 75000, 'named-result', 'b');
+  assert.deepEqual(next.rows, first.rows);
+  assert.equal(next.producer, first.producer);
+});
