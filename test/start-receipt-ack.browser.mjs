@@ -34,5 +34,21 @@ try {
  assert.equal((await status(b,2)).accepted,false,'a stale reply cannot confirm a newer claim');
  await settle(b,next,2,t+120_006);
  assert.deepEqual(await status(a,2),{known:true,accepted:true,producerId:sent.producer});
+ for(let n=3;n<=33;n++) await add(a,n,t+120_100,n===33?'last named':null);
+ const full=await claim(a,t+181_000,false,'full');
+ assert.equal(full.rows.length,30);
+ assert.equal(full.rows.at(-1).seq,32);
+ assert.equal(await settle(a,full,33,t+181_001),true);
+ assert.equal((await status(b,32)).accepted,true);
+ assert.equal((await status(b,33)).accepted,false);
+ assert.equal(await claim(b,t+241_000,true,'before-cooldown'),null);
+ const tail=await claim(b,t+241_001,false,'tail');
+ assert.deepEqual(tail.rows.map(x=>[x.id,x.displayName]),[[id(33),'last named']]);
+ assert.equal(await settle(b,tail,34,t+241_002),false);
+ assert.equal((await status(a,33)).accepted,false);
+ const retry=await claim(a,t+301_002,false,'retry-tail');
+ assert.equal(retry.producer,full.producer);
+ assert.equal(await settle(a,retry,33,t+301_003),true);
+ assert.equal((await status(b,33)).accepted,true);
  console.log('Confirmed only the transmitted starts; later named receipt kept its owner and original Tokyo day.');
 } finally {await browser.close();}
