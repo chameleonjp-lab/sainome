@@ -18,3 +18,10 @@ test('stale tab response and discontinuous server cursor cannot move queues',()=
  for(const patch of [{owner:'lease-b'},{producer:'sender-b'},{serverAck:3}]) assert.equal(plan(sent,reply,{...owner,...patch}),null);
  assert.equal(plan({...sent,first:4},reply,owner),null);
 });
+
+test('lost valid prefix acknowledgement can be reconfirmed without marking it accepted on rejection',()=>{
+ const packet={...sent,rows:[{...rows[1],seq:5},{...rows[0],seq:6}]};
+ const reject={...reply,accepted_through:5,rejected_slot:6};
+ assert.deepEqual(plan(packet,reject,owner),{action:'send-prefix',count:1});
+ assert.equal(plan(packet,{...reject,accepted_through:6},owner),null);
+});
