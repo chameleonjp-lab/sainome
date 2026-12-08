@@ -84,6 +84,7 @@ jobs:
         uses: actions/upload-pages-artifact@v4
         with:
           path: _site
+          name: sainome-pages-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Reject stale production commit
         run: test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
@@ -91,3 +92,5 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: sainome-pages-${{ github.run_id }}-${{ github.run_attempt }}
