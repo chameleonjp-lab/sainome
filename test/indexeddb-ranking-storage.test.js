@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { indexedDB } from 'fake-indexeddb';
+import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
+import { randomUUID } from 'node:crypto';
+import { createReceiptOutbox } from '../js/start-receipt-outbox-v2.js';
+import { createSainomeStartAccountingV2 } from '../js/start-accounting-v2.js';
 
 import { IndexedDbRankingStorage } from '../js/pending-ranking-submissions.js';
 
@@ -147,4 +150,78 @@ test('実IndexedDBアダプタは同じ番号の確保と完全一致削除を�
     }
     await deleteDatabase(databaseName);
   }
+});
+
+test('開始ジャーナルは別タブ終了の60秒早送りを防ぎ、次の日の元IDを保つ', async () => {
+  const dbName = 'sainome-start-window-' + randomUUID();
+  const open = () => createReceiptOutbox({ indexedDB, keyRange: IDBKeyRange, uuid: randomUUID, dbName });
+  const a = open();
+  const b = open();
+  const t = Date.parse('2026-12-07T14:59:59Z');
+  const ids = Array.from({ length: 31 }, () => randomUUID());
+  for (let i = 0; i < ids.length; i++) await a.append(ids[i], t + i * 100);
+  const first = await a.claim(t + 4000, true, 'a');
+  assert.deepEqual(first.rows.map(row => row.id), ids.slice(0, 30));
+  assert.equal(await b.claim(t + 4001, true, 'b'), null);
+  assert.equal(await a.settle(first, { status: 'accepted', accepted_through: 30 }, t + 4002, () => .5), true);
+  const reopened = open();
+  assert.equal(await reopened.claim(t + 4003, true, 'b'), null);
+  assert.equal(await reopened.claim(t + 64001, true, 'b'), null);
+  const last = await reopened.claim(t + 64002, true, 'b');
+  assert.deepEqual(last.rows.map(row => [row.seq, row.id, row.day]), [[31, ids[30], '2026-12-08']]);
+  assert.equal(last.producer, first.producer);
+});
+
+test('名前付き結果だけは待ち時間中でも開始照合を先に済ませる', async () => {
+  const entries = new Map();
+  const storage = {
+    get length() { return entries.size; },
+    key: i => [...entries.keys()][i],
+    getItem: k => entries.get(k) ?? null,
+    setItem: (k, value) => entries.set(k, value),
+    removeItem: k => entries.delete(k),
+  };
+  let now = Date.parse('2026-12-07T14:59:59Z');
+  const calls = [];
+  const account = createSainomeStartAccountingV2({
+    indexedDB, keyRange: IDBKeyRange, uuid: randomUUID, storage, now: () => now,
+    rpc: async (name, args) => {
+      calls.push({ name, args });
+      return name === 'sainome_start_batch_v2'
+        ? { status: 'accepted', accepted_through: args.p_from + args.p_ids.length - 1 }
+        : { status: 'accepted' };
+    },
+  });
+  const anonymous = randomUUID();
+  const named = randomUUID();
+  await account.journal({ id: anonymous });
+  await account.drain(true);
+  now += 2000;
+  await account.journal({ id: named, displayName: 'サイ' });
+  await account.drain(true);
+  assert.equal(calls.length, 1);
+  const submissionId = randomUUID();
+  assert.equal((await account.finish({ id: named, submissionId, score: 3200 })).status, 'accepted');
+  assert.deepEqual(calls.map(x => x.name), ['sainome_start_batch_v2', 'sainome_start_batch_v2', 'sainome_finish_receipt_v2']);
+  assert.deepEqual(calls[1].args.p_days, ['2026-12-08']);
+  assert.deepEqual(calls[1].args.p_ids, [named]);
+  assert.deepEqual(calls[1].args.p_names, ['サイ']);
+  assert.deepEqual(calls[2].args, { p_producer_id: calls[0].args.p_producer_id, p_play_id: named, p_submission_id: submissionId, p_score: 3200 });
+});
+
+test('混雑後の待機は終了時送信でも結果照合でも短縮しない', async () => {
+  const dbName = 'sainome-start-backoff-' + randomUUID();
+  const open = () => createReceiptOutbox({ indexedDB, keyRange: IDBKeyRange, uuid: randomUUID, dbName });
+  const a = open();
+  const t = Date.parse('2026-12-07T15:00:00Z');
+  const id = randomUUID();
+  await a.append(id, t);
+  const first = await a.claim(t, true, 'a');
+  assert.equal(await a.settle(first, { status: 'retry', retry_after_seconds: 75 }, t, () => .5), false);
+  const b = open();
+  assert.equal(await b.claim(t + 74999, true, 'b'), null);
+  assert.equal(await b.claim(t + 74999, 'named-result', 'b'), null);
+  const next = await b.claim(t + 75000, 'named-result', 'b');
+  assert.deepEqual(next.rows, first.rows);
+  assert.equal(next.producer, first.producer);
 });
