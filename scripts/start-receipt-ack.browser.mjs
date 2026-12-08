@@ -3,12 +3,14 @@ import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
 const src=await readFile(new URL('../js/start-receipt-outbox-v2.js',import.meta.url),'utf8');
+const decision=await readFile(new URL('../js/rollout-recovery-decision.js',import.meta.url),'utf8');
 const browser=await chromium.launch({...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
 try {
  const ctx=await browser.newContext({serviceWorkers:'block'});
  await ctx.route('**/*',r=>{
   const u=new URL(r.request().url());
   if(u.origin!=='https://sainome.test')return r.abort('blockedbyclient');
+  if(u.pathname==='/rollout-recovery-decision.js')return r.fulfill({body:decision,contentType:'application/javascript'});
   if(u.pathname==='/receipt.js')return r.fulfill({body:src,contentType:'application/javascript'});
   return r.fulfill({body:'<script type="module">import {createReceiptOutbox} from "/receipt.js";window.box=createReceiptOutbox({indexedDB,keyRange:IDBKeyRange,uuid:()=>crypto.randomUUID()});</script>',contentType:'text/html'});
  });
@@ -51,4 +53,36 @@ try {
  assert.equal(await settle(a,retry,33,t+301_003),true);
  assert.equal((await status(b,33)).accepted,true);
  console.log('Confirmed only the transmitted starts; later named receipt kept its owner and original Tokyo day.');
+ await add(a,34,t-86400000,'pre rollout');
+ await add(b,35,t+302_000,'new');
+ // Reproduce the persisted terminal marker of an installed older client.
+ await b.evaluate(()=>new Promise((resolve,reject)=>{
+  const req=indexedDB.open('sainome-start-receipts:v2',1);
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{
+   const db=req.result,tx=db.transaction(['meta'],'readwrite'),store=tx.objectStore('meta');
+   const read=store.get('s');read.onsuccess=()=>store.put({...read.result,terminal:'before_rollout'},'s');
+   tx.oncomplete=()=>{db.close();resolve();};
+   tx.onabort=()=>{db.close();reject(tx.error);};
+  };
+ }));
+ const mixed=await claim(a,t+362_002,false,'new-probe');
+ assert.equal(mixed.stoppedBeforeRollout,true);
+ await a.evaluate(([p,t])=>box.settle(p,{status:'invalid',reason:'before_rollout',accepted_through:33,rejected_slot:34,first_play_day:'2026-12-08'},t,()=>.5),[mixed,t+362_003]);
+ const bAppend=await add(b,36,t+423_000,'other tab');
+ assert.equal(bAppend.seq,36);
+ await a.reload();await a.waitForFunction(()=>window.box);
+ const nextSend=await claim(a,t+424_000,false,'new-after-hold');
+ assert.equal(nextSend.producer,mixed.producer);
+ assert.equal(nextSend.first,34);
+ assert.deepEqual(nextSend.rows.map(x=>[x.id,x.day]),[[id(35),'2026-12-09'],[id(36),'2026-12-09']]);
+ await settle(a,nextSend,35,t+424_001);
+ assert.deepEqual(await status(a,33),{known:true,accepted:true,producerId:mixed.producer});
+ assert.deepEqual(await status(b,34),{known:true,accepted:false,producerId:mixed.producer});
+ assert.deepEqual(await status(b,35),{known:true,accepted:true,producerId:mixed.producer});
+ assert.deepEqual(await status(b,36),{known:true,accepted:true,producerId:mixed.producer});
+ await b.reload();await b.waitForFunction(()=>window.box);
+ assert.deepEqual(await status(b,36),{known:true,accepted:true,producerId:mixed.producer});
+ assert.deepEqual(await add(a,34,t+999000,'should not replace'),{seq:34,id:id(34),day:'2026-12-07',displayName:'pre rollout',held:'before_rollout'});
+ console.log('Chromium: a stopped journal resumes with the same producer and dates; the old row is retained.');
 } finally {await browser.close();}

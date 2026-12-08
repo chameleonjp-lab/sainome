@@ -1,3 +1,4 @@
+import {planRolloutRecovery} from './rollout-recovery-decision.js';
 // Receipt-preserving sender adapted from Chinchiro for Sainome.
 const uuidV4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const max = 2147483647;
@@ -41,7 +42,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
         const old=await request(e.index('id').get(id)); if(old) return old;
         const meta=await request(m.get('s'))??{producer:uuid(),last:0,ack:0,due:0,failures:0};
         if(!uuidV4.test(meta.producer)||meta.last>=max) throw new Error('Invalid or exhausted receipt stream');
-        if(meta.last===meta.ack) meta.due=startedAt+minute;
+        if(meta.last===(meta.recovery?.localAck??meta.ack)) meta.due=startedAt+minute;
         const row={seq:++meta.last,id,day,displayName};
         await request(e.add(row));await request(m.put(meta,'s'));return row;
       });
@@ -49,7 +50,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
     getStatus(id) {
       return tx(async (m,e)=>{
         const row=await request(e.index('id').get(id)); if(!row) return {known:false,accepted:false};
-        const meta=await request(m.get('s'));return {known:true,accepted:row.seq<=meta.ack,producerId:meta.producer};
+        const meta=await request(m.get('s'));return {known:true,accepted:!row.held && row.seq<=(meta.recovery?.localAck??meta.ack),producerId:meta.producer};
       });
     },
     claim(now,force,owner) {
@@ -59,30 +60,63 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
         const early=force===true || named;
         // Lifecycle flush may start an idle stream, but must not bypass a recent receipt.
         // An explicit result may need the receipt first; it still respects failure backoff.
-        if(!meta || meta.last<=meta.ack || meta.terminal || meta.leaseUntil>now ||
+        const localAck=meta?.recovery?.localAck??meta?.ack;
+        const stoppedBeforeRollout=meta?.terminal==='before_rollout' && meta.rolloutProbeClosed!==true;
+        const recovering=meta?.recovery && meta.terminal==='rollout-recovery';
+        if(!meta || meta.last<=localAck || (meta.terminal && !recovering && !stoppedBeforeRollout) || meta.leaseUntil>now ||
             (!named && meta.lastAcceptedAt!==undefined && now<meta.lastAcceptedAt+minute) ||
             (meta.due>now && (!early || meta.failures>0))) return null;
-        const first=meta.ack+1;
-        const rows=await request(e.getAll(keyRange.lowerBound(first),30));
-        if(rows.length===0 || rows[0].seq!==first ||
-            rows.some((row,i)=>row.seq!==first+i)) throw new Error('Start journal has a sequence gap');
+        const localFirst=localAck+1;
+        const first=localFirst-(meta.recovery?.excluded??0);
+        const rows=await request(e.getAll(keyRange.lowerBound(localFirst),meta.recovery?.prefix??30));
+        if(rows.length===0 || rows[0].seq!==localFirst ||
+            rows.some((row,i)=>row.seq!==localFirst+i)) throw new Error('Start journal has a sequence gap');
         meta.owner=owner;meta.leaseUntil=now+20_000;
-        await request(m.put(meta,'s'));return {owner,producer:meta.producer,first,rows};
+        await request(m.put(meta,'s'));return {owner,producer:meta.producer,first,rows,stoppedBeforeRollout};
       });
     },
     settle(sent, data, now, random) {
-      return tx(async(m)=>{
+      return tx(async(m,e)=>{
         const s=await request(m.get('s'));if(!s||s.owner!==sent.owner||s.producer!==sent.producer) return false;
+        const flow=s.recovery;
+        const localAck=flow?.localAck??s.ack;
+        const excluded=flow?.excluded??0;
+        const decision=planRolloutRecovery(sent,data,{owner:s.owner,producer:s.producer,serverAck:localAck-excluded});
         s.owner=null;s.leaseUntil=0;
+        if(decision) {
+          const moving=flow??{localAck,excluded};
+          if(decision.action==='hold-first') {
+            const row=await request(e.get(decision.seq));
+            if(!row||row.seq!==localAck+1||row.id!==decision.id||row.day!==decision.day) throw new Error('Recovery journal changed');
+            await request(e.put({...row,held:'before_rollout'}));
+            moving.localAck++;moving.excluded++;delete moving.prefix;
+          } else {
+            moving.prefix=decision.count;
+          }
+          // Old tabs still append but must never send remapped slots or see held rows as accepted.
+          s.terminal='rollout-recovery';s.recovery=moving;
+          s.failures=0;s.due=now+minute;
+          await request(m.put(s,'s'));return false;
+        }
         const serverAck=data?.accepted_through;
-        if(data?.status==='accepted' && Number.isSafeInteger(serverAck) && serverAck>=s.ack && serverAck<=s.last) {
+        if(data?.status==='accepted' && Number.isSafeInteger(serverAck) && serverAck>=localAck-excluded && serverAck<=s.last-excluded) {
           const lastSent=sent.rows.at(-1).seq;
           // Another tab can append while this packet is in flight. Only this packet
           // can prove its own prefix, even if the reply exposes a higher cursor.
-          const ack=Math.min(serverAck,lastSent);
-          const progressed=ack>s.ack; const complete=ack>=s.last;
+          const ack=Math.min(serverAck+excluded,lastSent);
+          const progressed=ack>localAck; const complete=ack>=s.last;
           const partial=ack<lastSent;
-          s.ack=ack;
+          if(sent.stoppedBeforeRollout && progressed) {
+            s.terminal=flow?'rollout-recovery':null;
+            delete s.rolloutProbeClosed;
+          }
+          if(flow) {
+            flow.localAck=ack;
+            if(flow.prefix && progressed) {
+              flow.prefix-=ack-localAck;
+              if(flow.prefix===0) delete flow.prefix;
+            }
+          } else s.ack=ack;
           if(progressed)s.lastAcceptedAt=now;
           s.failures=partial?s.failures+1:0;
           s.due=complete?0:partial?retryAt(now,s.failures,data,random):now+minute;
@@ -90,7 +124,10 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
         }
         if(data?.status==='invalid'&&['invalid_input','slot_conflict','receipt_conflict',
           'before_rollout'].includes(data.reason)) {
-          s.terminal=data.reason;await request(m.put(s,'s'));return false;
+          s.terminal=data.reason;
+          // An old or ambiguous permanent rejection never shifts sequence numbers.
+          if(data.reason==='before_rollout') s.rolloutProbeClosed=true;
+          await request(m.put(s,'s'));return false;
         }
         s.failures++;s.due=retryAt(now,s.failures,data,random);
         await request(m.put(s,'s'));return false;
