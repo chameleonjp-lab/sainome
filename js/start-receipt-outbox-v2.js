@@ -42,7 +42,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
         const old=await request(e.index('id').get(id)); if(old) return old;
         const meta=await request(m.get('s'))??{producer:uuid(),last:0,ack:0,due:0,failures:0};
         if(!uuidV4.test(meta.producer)||meta.last>=max) throw new Error('Invalid or exhausted receipt stream');
-        if(meta.last===(meta.recovery?.localAck??meta.ack)) meta.due=startedAt+minute;
+        if(meta.last===(meta.recovery?.localAck??meta.ack)) meta.due=Math.max(meta.due,startedAt+minute);
         const row={seq:++meta.last,id,day,displayName};
         await request(e.add(row));await request(m.put(meta,'s'));return row;
       });
@@ -95,7 +95,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
           }
           // Old tabs still append but must never send remapped slots or see held rows as accepted.
           s.terminal='rollout-recovery';s.recovery=moving;
-          s.partialWait=false;s.failures=0;s.due=now+minute;
+          s.partialWait=true;s.failures=1;s.due=Math.max(now+minute,retryAt(now,0,data,random));
           await request(m.put(s,'s'));return false;
         }
         const serverAck=data?.accepted_through;

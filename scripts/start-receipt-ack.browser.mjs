@@ -117,4 +117,24 @@ try {
  assert.equal((await status(a,39)).accepted,true);
  assert.equal((await status(a,34)).accepted,false);
  console.log('Partial receipts honor 90s then 60s despite earlier holds; the named suffix is acknowledged only once.');
+
+ // Retiring the tail temporarily empties the queue. A delayed journal entry
+ // must not overwrite the receiver's hold, even on an urgent named finish.
+ await add(a,40,t-86400000,'last pre-rollout');
+ const oldLast=await claim(a,t+725_005,false,'hold-last');
+ assert.equal(oldLast.first,39);
+ await a.evaluate(([p,now])=>box.settle(p,{status:'invalid',reason:'before_rollout',
+   accepted_through:38,rejected_slot:39,first_play_day:'2026-12-08',retry_after_seconds:90},now,()=>.5),[oldLast,t+725_006]);
+ await add(b,41,t-500,'late valid');
+ await b.reload();await b.waitForFunction(()=>window.box);
+ assert.equal(await claim(b,t+725_007,true,'closing-during-recovery'),null,'closing must respect the saved recovery deadline');
+ assert.equal(await claim(b,t+815_005,'named-result','named-during-recovery'),null);
+ const restored=await claim(b,t+815_006,'named-result','after-recovery');
+ assert.equal(restored.producer,oldLast.producer);
+ assert.equal(restored.first,39);
+ assert.deepEqual(restored.rows.map(r=>[r.id,r.day,r.displayName]),[[id(41),'2026-12-08','late valid']]);
+ await settle(b,restored,39,t+815_007);
+ assert.equal((await status(a,40)).accepted,false);
+ assert.equal((await status(a,41)).accepted,true);
+ console.log('A delayed dated receipt and urgent result cannot bypass recovery pacing.');
 } finally {await browser.close();}
