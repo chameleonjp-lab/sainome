@@ -65,7 +65,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
         const recovering=meta?.recovery && meta.terminal==='rollout-recovery';
         if(!meta || meta.last<=localAck || (meta.terminal && !recovering && !stoppedBeforeRollout) || meta.leaseUntil>now ||
             (!named && meta.lastAcceptedAt!==undefined && now<meta.lastAcceptedAt+minute) ||
-            (meta.due>now && (!early || meta.failures>0))) return null;
+            (meta.due>now && (!early || meta.failures>0 || meta.partialWait===true))) return null;
         const localFirst=localAck+1;
         const first=localFirst-(meta.recovery?.excluded??0);
         const rows=await request(e.getAll(keyRange.lowerBound(localFirst),meta.recovery?.prefix??30));
@@ -95,7 +95,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
           }
           // Old tabs still append but must never send remapped slots or see held rows as accepted.
           s.terminal='rollout-recovery';s.recovery=moving;
-          s.failures=0;s.due=now+minute;
+          s.partialWait=false;s.failures=0;s.due=now+minute;
           await request(m.put(s,'s'));return false;
         }
         const serverAck=data?.accepted_through;
@@ -118,8 +118,11 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
             }
           } else s.ack=ack;
           if(progressed)s.lastAcceptedAt=now;
-          s.failures=partial?s.failures+1:0;
-          s.due=complete?0:partial?retryAt(now,s.failures,data,random):now+minute;
+          s.failures=progressed?0:s.failures+1;
+          s.partialWait=partial&&progressed;
+          s.due=complete?0:s.partialWait
+            ?Math.max(now+minute,retryAt(now,0,data,random))
+            :partial?retryAt(now,s.failures,data,random):now+minute;
           await request(m.put(s,'s'));return progressed;
         }
         if(data?.status==='invalid'&&['invalid_input','slot_conflict','receipt_conflict',
@@ -129,6 +132,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
           if(data.reason==='before_rollout') s.rolloutProbeClosed=true;
           await request(m.put(s,'s'));return false;
         }
+        s.partialWait=false;
         s.failures++;s.due=retryAt(now,s.failures,data,random);
         await request(m.put(s,'s'));return false;
       });
