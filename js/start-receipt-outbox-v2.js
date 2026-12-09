@@ -118,8 +118,11 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
             }
           } else s.ack=ack;
           if(progressed)s.lastAcceptedAt=now;
-          s.failures=progressed?0:s.failures+1;
+          const previousFailures=s.partialWait===true?0:s.failures;
           s.partialWait=partial&&progressed;
+          // Keep a nonzero marker during the hold so installed older tabs also honor due.
+          // Only genuine no-progress events grow the new client's failure backoff.
+          s.failures=progressed?(s.partialWait?1:0):previousFailures+1;
           s.due=complete?0:s.partialWait
             ?Math.max(now+minute,retryAt(now,0,data,random))
             :partial?retryAt(now,s.failures,data,random):now+minute;
@@ -132,8 +135,8 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='sainome-
           if(data.reason==='before_rollout') s.rolloutProbeClosed=true;
           await request(m.put(s,'s'));return false;
         }
-        s.partialWait=false;
-        s.failures++;s.due=retryAt(now,s.failures,data,random);
+        s.failures=(s.partialWait===true?0:s.failures)+1;
+        s.partialWait=false;s.due=retryAt(now,s.failures,data,random);
         await request(m.put(s,'s'));return false;
       });
     },

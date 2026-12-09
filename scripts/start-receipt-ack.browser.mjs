@@ -91,6 +91,17 @@ try {
  assert.equal(await settle(a,partial,36,t+485_001,90),true);
  assert.equal((await status(b,37)).accepted,true);
  assert.equal((await status(b,38)).accepted,false);
+ // Installed older tabs don't know partialWait; they still use failures to honor due.
+ assert.equal(await b.evaluate(early=>new Promise((resolve,reject)=>{
+  const open=indexedDB.open('sainome-start-receipts:v2',1);
+  open.onerror=()=>reject(open.error);
+  open.onsuccess=()=>{
+   const db=open.result,tx=db.transaction(['meta']),read=tx.objectStore('meta').get('s');
+   read.onsuccess=()=>{const m=read.result;resolve(m.due>early&&m.failures>0);};
+   read.onerror=()=>reject(read.error);
+   tx.oncomplete=()=>db.close();
+  };
+ }),t+575_000),true);
  assert.equal(await claim(b,t+575_000,'named-result','early-name'),null);
  const part2=await claim(b,t+575_001,true,'partial-again');
  assert.equal(part2.first,37);
@@ -99,6 +110,7 @@ try {
  const stall=await claim(a,t+635_002,true,'stalled');
  assert.deepEqual(stall.rows.map(x=>x.id),[id(39)]);
  assert.equal(await settle(a,stall,37,t+635_003),false);
+ assert.equal(await claim(b,t+665_002,'named-result','before-stall-retry'),null);
  const retryStall=await claim(b,t+665_003,'named-result','retry-stall');
  assert.deepEqual(retryStall.rows.map(x=>[x.id,x.displayName]),[[id(39),'named suffix']]);
  assert.equal(await settle(b,retryStall,38,t+665_004),true);
