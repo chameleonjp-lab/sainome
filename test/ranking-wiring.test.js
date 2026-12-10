@@ -42,11 +42,12 @@ test('名前を確認してから開始し、結果確定時に名前だけで�
     startFunction.indexOf('capturePlayerName()') < startFunction.indexOf('ensureGame('),
     true
   );
-  assert.match(startFunction, /rankingClient\.startPlay\(/);
-  assert.equal(
-    startFunction.indexOf('rankingClient.startPlay(') < startFunction.indexOf('flow.beginCountdown()'),
-    true
-  );
+  assert.match(startFunction, /captureRankingRun\(roundPlayerName, roundMode.id\)/);
+  assert.doesNotMatch(startFunction, /rankingClient\.startPlay\(/, '準備・カウントダウン開始時には送らない');
+  const clock = main.match(/function scheduleCountdown\(runId\)[\s\S]*?\n\}/u)?.[0] ?? '';
+  assert.match(clock, /if \(!game\.startSession\(\)\) \{/);
+  assert.match(clock, /if \(!game\.startSession\(\)\) \{[\s\S]*?return;\s*\}[\s\S]*?rankingClient\.startPlay\(/,
+    'セッション開始が失敗した場合は戻り、成功したときだけ既存の順位側へ送る');
   assert.match(main, /async function preserveFinishedRanking[\s\S]*?prepareDirectRankingSubmission[\s\S]*?syncResultRanking\(prepared\)/);
   assert.match(main, /rankingClient\.submitScoreDirect\(/);
   assert.match(main, /rankingClient\.getTopRanking\(currentSubmission\.result\.modeId\)/);

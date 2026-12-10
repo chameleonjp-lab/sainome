@@ -1888,8 +1888,7 @@ async function startRound() {
     return;
   }
 
-  // プレイ開始時に名前だけでプレイ回数を1回増やす。
-  // 通信に失敗してもゲーム自体は開始し、結果画面で送信を再試行できる。
+  // 名前とモードを先に確定するが、受付への送信はプレイが始まってから。
   activePlayTicket = null;
   activeRankingRun = captureRankingRun(roundPlayerName, roundMode.id);
   activeReceiptOwner = null;
