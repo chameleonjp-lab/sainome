@@ -1,3 +1,4 @@
+import { createSainomeLegacyStartCapture } from './start-capture.js';
 import {
   t,
   getLanguage,
@@ -242,6 +243,7 @@ function ensureOwnedReceipt(owner) {
   if (receiptTimer===null) receiptTimer=window.setInterval(()=>recoverReceiptTransport(),5000);
   void runtime.adapter.journal(owner).catch(error=>console.error(error));
 }
+const legacyStartCapture = createSainomeLegacyStartCapture();
 window.addEventListener('pageshow',()=>recoverReceiptTransport());
 window.addEventListener('pagehide',()=>recoverReceiptTransport({early:true}));
 document.addEventListener('visibilitychange',()=>recoverReceiptTransport({early:document.hidden}));
@@ -1796,10 +1798,11 @@ function scheduleCountdown(runId) {
       }
 
       if (activeReceiptOwner) ensureOwnedReceipt(activeReceiptOwner);
+      else if (legacyStartCapture.enabled) legacyStartCapture.recordStart();
       else {
-      void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
+        void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
       }
-            message.textContent = t('盤面に沿って斜めにフリック');
+      message.textContent = t('盤面に沿って斜めにフリック');
       canvas.focus({ preventScroll: true });
       return;
     }
