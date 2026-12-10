@@ -11,12 +11,16 @@ const browser=await engine.launch(engine===chromium&&process.env.CHROMIUM_PATH?{
 try {
  const context=await browser.newContext({serviceWorkers:"block"});
  const seen=[];
- let up=false, blockedImports=0;
+ let receiver="offline", blockedImports=0, oldImports=0, oldCalls=0;
  await context.route("**/*",async route=>{
    const url=new URL(route.request().url());
    if(url.origin!==origin)return route.abort();
    if(url.pathname==="/chameleonjp_lab/play-start.js"){
-    if(!up){blockedImports++;return route.abort();}
+    if(receiver==="offline"){blockedImports++;return route.abort();}
+    if(receiver==="old"){
+      oldImports++;
+      return route.fulfill({contentType:"text/javascript",body:"export const recordPlayStart=(...args)=>globalThis.oldReceive(args);"});
+    }
     return route.fulfill({contentType:"text/javascript",body:`
       export const recordPlayStart=Object.assign(()=>{throw Error("Expected async ownership");},{
         batchOnlyProtocol:1,durable:(slug,o)=>globalThis.receive({slug,...o})
@@ -30,6 +34,7 @@ try {
    return route.abort();
  });
  await context.exposeFunction("receive",x=>{seen.push(x);return true;});
+ await context.exposeFunction("oldReceive",()=>{oldCalls++;});
  await context.addInitScript(now=>{
    Date.now=()=>now;
    const set=Storage.prototype.setItem;
@@ -76,7 +81,13 @@ try {
  for(let i=0;i<100&&!blockedImports;i++)await new Promise(r=>setTimeout(r,20));
  assert.equal(blockedImports,1,"shared module must actually fail before the tab is closed");
  await first.close();
- up=true;
+ receiver="old";
+ const oldTab=await context.newPage();await oldTab.goto(same);await oldTab.waitForFunction(()=>window.capture);
+ for(let i=0;i<100&&!oldImports;i++)await new Promise(r=>setTimeout(r,20));
+ assert.ok(oldImports>0,"the old shared reader must actually be loaded");
+ await oldTab.close();
+ assert.equal(oldCalls,0,"the old reader cannot take ownership of the queued record");
+ receiver="current";
  const second=await context.newPage();await second.goto(same);await second.waitForFunction(()=>window.capture);
  for(let i=0;i<100&&seen.length===0;i++)await new Promise(r=>setTimeout(r,20));
  assert.equal(seen.length,1);
