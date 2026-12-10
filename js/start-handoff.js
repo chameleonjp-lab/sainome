@@ -19,6 +19,24 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       return {key, raw, row, batch:true};
   }
   let busy, cached, attempt = 0, dirty = false;
+  let retryTimer, loadFailures = 0, disposed = false;
+  // Only known pending rows trigger a timer. Wait longer after each failed
+  // load; visibility and frequent plays cannot bypass a scheduled retry.
+  function deferLoad() {
+    cached = undefined;
+    attempt += 1;
+    if (disposed || retryTimer !== undefined || typeof host.setTimeout !== 'function') return;
+    const delay = Math.min(5 * 60_000, 15_000 * 2 ** Math.min(loadFailures++, 5));
+    retryTimer = host.setTimeout(() => {
+      retryTimer = undefined;
+      void resume();
+    }, delay);
+  }
+  function dispose() {
+    disposed = true;
+    if (retryTimer !== undefined) host.clearTimeout?.(retryTimer);
+    retryTimer = undefined;
+  }
   // A failed first write must not discard the UUID/time in the live tab.
   const awaitingStorage = new Map();
   const backupWrites = new Map();
@@ -51,9 +69,9 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
     } catch { return []; }
   }
   function resume() {
-    if (!permitted) return Promise.resolve();
+    if (!permitted || disposed) return Promise.resolve();
     persistWaiting();
-    if (host.navigator?.onLine === false) return Promise.resolve();
+    if (retryTimer !== undefined || host.navigator?.onLine === false) return Promise.resolve();
     if (busy) { dirty = true; return busy; }
     if (!backup && !pending().length) return Promise.resolve();
     busy = Promise.resolve().then(async () => {
@@ -85,15 +103,18 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         dirty = false;
         const queued = await durablePending();
         if (!queued.length) continue;
-        // Failed imports can stay cached in this document. Each new recovery
-        // event can use a fresh URL; no timer retries are started here.
-        const mod = cached || await load(attempt);
-        if (mod.recordPlayStart?.batchOnlyProtocol !== 1) {
-          // Leave old receivers alone; hand off only with the same stable ID/time.
-          cached = undefined;
-          attempt += 1;
+        // After a transient failure use a different import URL; browsers
+        // can cache the rejection for that module in this document.
+        let mod;
+        try { mod = cached || await load(attempt); }
+        catch { deferLoad(); return; }
+        if (disposed) return;
+        if (mod?.recordPlayStart?.batchOnlyProtocol !== 1) {
+          // Unknown or older receivers cannot acquire this record.
+          deferLoad();
           return;
         }
+        loadFailures = 0;
         cached = mod;
         for (const {key, raw, row, batch} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
@@ -122,7 +143,7 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
     return busy;
   }
   function recordStart() {
-    if (!permitted) return null;
+    if (!permitted || disposed) return null;
     try {
       const id = newId(), startedAt = now();
       if (!uuid.test(id) || !Number.isSafeInteger(startedAt) || startedAt < 0) return null;
@@ -138,5 +159,5 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       return awaitingStorage.has(key) ? null : id;
     } catch { return null; }
   }
-  return {recordStart, resume};
+  return {recordStart, resume, dispose};
 }

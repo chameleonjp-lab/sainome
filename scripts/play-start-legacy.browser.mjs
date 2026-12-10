@@ -98,4 +98,43 @@ try {
  await second.waitForTimeout(150);
  assert.equal(seen.length,1,"the acknowledged start must not be handed off again after reload");
  console.log(engine.name()+": failed import + blocked local journal + close/reopen, original one legacy start recovered");
+ await second.close();
+ receiver="offline";
+ const failedBefore=blockedImports, oldBefore=oldImports;
+ const samePage=await context.newPage();
+ await samePage.clock.install();
+ await samePage.addInitScript(()=>{
+   const native=window.setTimeout.bind(window);
+   window.startRetrySchedule=[];
+   window.setTimeout=(fn,ms,...args)=>{
+     if(ms===15000||ms===30000) window.startRetrySchedule.push(ms);
+     return native(fn,ms,...args);
+   };
+ });
+ await samePage.goto(same);
+ await samePage.waitForFunction(()=>window.capture);
+ const [startFloor,startCeiling]=await samePage.evaluate(()=>{
+   const lower=Date.now(); window.capture.recordStart(); return [lower,Date.now()];
+ });
+ for(let i=0;i<100&&blockedImports===failedBefore;i++)await new Promise(r=>setTimeout(r,20));
+ assert.equal(blockedImports,failedBefore+1);
+ await samePage.waitForFunction(()=>window.startRetrySchedule.join()==="15000",null,{timeout:2800});
+ receiver="old";
+ await samePage.clock.runFor(15000);
+ for(let i=0;i<100&&oldImports===oldBefore;i++)await new Promise(r=>setTimeout(r,20));
+ assert.equal(oldImports,oldBefore+1);
+ assert.equal(oldCalls,0);
+ await samePage.waitForFunction(()=>window.startRetrySchedule.join()==="15000,30000",null,{timeout:2800});
+ receiver="current";
+ assert.equal(seen.length,1);
+ await samePage.clock.runFor(30000);
+ for(let i=0;i<100&&seen.length===1;i++)await new Promise(r=>setTimeout(r,20));
+ assert.equal(seen.length,2,"same tab must recover without another game or lifecycle event");
+ assert.equal(seen[1].slug,"sainome_300_seconds");
+ assert.ok(seen[1].startedAt>=startFloor&&seen[1].startedAt<=startCeiling);
+ assert.equal(seen[1].legacyOwned,true);
+ assert.notEqual(seen[0].id,seen[1].id);
+ await samePage.clock.runFor(60000);
+ assert.equal(seen.length,2);
+ console.log(engine.name()+": 300s record survives network failure and old module in the same tab; retry 15s then 30s");
 } finally {await browser.close();}
