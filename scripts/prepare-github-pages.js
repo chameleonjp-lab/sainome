@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveCommitSha, resolveReleaseId } from './release-id.js';
 
@@ -43,8 +43,14 @@ function versionLocalModuleSpecifiers(source) {
     ));
 }
 
-await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
+try {
+  await mkdir(out);
+} catch (error) {
+  if (error.code === 'EEXIST') {
+    throw new Error('Release output already exists; use a fresh workspace to preserve it.', { cause: error });
+  }
+  throw error;
+}
 await copy('index.html');
 await copy('css');
 await copy('js');
