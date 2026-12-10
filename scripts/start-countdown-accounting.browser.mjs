@@ -47,9 +47,13 @@ try{
    if(!body)return route.fulfill({status:404});
    await route.fulfill({body,contentType:types[extname(path)]||'application/octet-stream'});
  });
- async function countdown(){
+ async function countdown({rejectSession=false}={}){
    const p=await context.newPage();
    await p.goto(origin+base);
+   if(rejectSession)await p.evaluate(async path=>{
+     const {WebGLSainome}=await import(path);
+     WebGLSainome.prototype.startSession=()=>false;
+   },base+'js/webgl-game.js');
    await p.locator('#player-name-input').fill('計測テスト');
    await p.locator('#start-button').click();
    await p.locator('#countdown-screen').waitFor();
@@ -61,6 +65,12 @@ try{
  assert.equal(common.length,0);
  await early.close();
  assert.equal(named.length,0);assert.equal(common.length,0);
+ const failed=await countdown({rejectSession:true});
+ await failed.locator('#home-error').waitFor({state:'visible'});
+ await failed.waitForTimeout(150);
+ assert.equal(named.length,0,'renderer rejecting the session must not record a named start');
+ assert.equal(common.length,0,'renderer rejecting the session must not record a common start');
+ await failed.close();
  const real=await countdown();
  assert.equal(named.length,0);assert.equal(common.length,0);
  await real.locator('#pause-button').waitFor({state:'visible'});
@@ -71,5 +81,5 @@ try{
  await real.waitForTimeout(200);
  assert.equal(named.length,1);assert.equal(common.length,1);
  assert.deepEqual(unexpected,[]);
- console.log(engine.name()+': actual 300-second game: cancel during countdown records zero; successful gameplay sends one named and one legacy handoff; pause adds zero');
+ console.log(engine.name()+': actual 300-second game: cancel during countdown records zero; renderer rejection records zero; successful gameplay sends one named and one legacy handoff; pause adds zero');
 }finally{await browser.close();}
