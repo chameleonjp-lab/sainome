@@ -1797,6 +1797,15 @@ function scheduleCountdown(runId) {
         return;
       }
 
+      // A countdown is only preparation. Both existing start routes wait
+      // until the game has entered an actual playable session.
+      if (!activeReceiptOwner && rankingClient && activePlayerName) {
+        void rankingClient.startPlay({
+          displayName: activePlayerName,
+          modeId: activeMode.id
+        }).catch((error) => console.error(error));
+      }
+
       if (activeReceiptOwner) ensureOwnedReceipt(activeReceiptOwner);
       else if (legacyStartCapture.enabled) legacyStartCapture.recordStart();
       else {
@@ -1887,12 +1896,6 @@ async function startRound() {
   if (START_RECEIPT_BATCH_V2 && getReceiptRuntime()) {
     activeReceiptOwner=normalizeReceiptOwner({kind:'receipt-v2', id:crypto.randomUUID(), startedAt:0,
       displayName:activeRankingRun?.displayName??null, submissionId:activeRankingRun?.submissionId??null},roundMode.id);
-  }
-  if (!activeReceiptOwner && rankingClient && roundPlayerName) {
-    void rankingClient.startPlay({
-      displayName: roundPlayerName,
-      modeId: roundMode.id
-    }).catch((error) => console.error(error));
   }
   setStartPending(false);
 
