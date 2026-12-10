@@ -4,13 +4,16 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    paths:
+      - '.github/workflows/deploy-github-pages.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: ${{ github.ref == 'refs/heads/main' && 'pages' || format('pages-check-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -45,18 +48,12 @@ jobs:
       - name: Check release script syntax
         run: npm run check:release-syntax
 
-  deploy:
-    if: github.ref == 'refs/heads/main'
+  package:
     needs: test
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      artifact_name: ${{ steps.artifact.outputs.name }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -77,14 +74,34 @@ jobs:
           SAINOME_RELEASE: ${{ github.sha }}
         run: npm run verify:pages
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Name the verified artifact
+        id: artifact
+        run: echo "name=sainome-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified static site
         uses: actions/upload-pages-artifact@v4
         with:
           path: _site
-          name: sainome-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.artifact.outputs.name }}
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: package
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
 
       - name: Reject stale production commit
         run: test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
@@ -93,4 +110,4 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: sainome-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact_name: ${{ needs.package.outputs.artifact_name }}
