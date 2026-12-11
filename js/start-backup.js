@@ -1,22 +1,28 @@
 // This database contains only fixed start UUIDs/timestamps. No ranking data.
 export function createStartBackup(host, slug) {
-  let factory;
-  try { factory = host.indexedDB; } catch { return undefined; }
-  if (!factory) return undefined;
+  if (!('indexedDB' in host)) return undefined;
   const databaseName = 'chameleonjp-lab:pre-client-start-backup:v1:' + slug;
   const storeName = 'receipts';
-  const open = () => new Promise((resolve, reject) => {
-    const req = factory.open(databaseName, 1);
-    let blocked = false;
+  const open = create => new Promise((resolve, reject) => {
+    const factory = host.indexedDB;
+    if (!factory) { reject(Error('start backup unavailable')); return; }
+    const req = create ? factory.open(databaseName, 1) : factory.open(databaseName);
+    let blocked = false, absent = false;
     req.onblocked = () => { blocked = true; reject(Error('start backup blocked')); };
-    req.onerror = () => reject(req.error);
-    req.onupgradeneeded = () => {
+    req.onerror = () => absent ? resolve(null) : reject(req.error);
+    req.onupgradeneeded = event => {
+      if (!create) {
+        absent = event.oldVersion === 0;
+        req.transaction.abort();
+        return;
+      }
       if (!req.result.objectStoreNames.contains(storeName)) req.result.createObjectStore(storeName);
     };
     req.onsuccess = () => { if (blocked) req.result.close(); else resolve(req.result); };
   });
-  async function transact(mode, apply) {
-    const db = await open();
+  async function transact(mode, create, apply) {
+    const db = await open(create);
+    if (!db) return undefined;
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, mode);
@@ -30,7 +36,7 @@ export function createStartBackup(host, slug) {
   }
   return {
     put(key, raw) {
-      return transact('readwrite', store => {
+      return transact('readwrite', true, store => {
         const req = store.get(key);
         // A duplicate or raced request never overwrites the original value.
         req.onsuccess = () => {
@@ -40,7 +46,7 @@ export function createStartBackup(host, slug) {
       });
     },
     list(prefix) {
-      return transact('readonly', (store, result) => {
+      return transact('readonly', false, (store, result) => {
         const rows = [];
         const req = store.openCursor(host.IDBKeyRange.bound(prefix, prefix + '\uffff'));
         req.onsuccess = () => {
@@ -49,10 +55,10 @@ export function createStartBackup(host, slug) {
           rows.push({key:c.key, raw:c.value});
           c.continue();
         };
-      });
+      }).then(rows => rows ?? []);
     },
     removeIfEqual(key, raw) {
-      return transact('readwrite', store => {
+      return transact('readwrite', false, store => {
         const req = store.get(key);
         req.onsuccess = () => { if (req.result === raw) store.delete(key); };
       });
