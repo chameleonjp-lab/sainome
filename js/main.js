@@ -1,3 +1,4 @@
+import { createSainomeLegacyStartCapture } from './start-capture.js';
 import {
   t,
   getLanguage,
@@ -242,6 +243,7 @@ function ensureOwnedReceipt(owner) {
   if (receiptTimer===null) receiptTimer=window.setInterval(()=>recoverReceiptTransport(),5000);
   void runtime.adapter.journal(owner).catch(error=>console.error(error));
 }
+const legacyStartCapture = createSainomeLegacyStartCapture();
 window.addEventListener('pageshow',()=>recoverReceiptTransport());
 window.addEventListener('pagehide',()=>recoverReceiptTransport({early:true}));
 document.addEventListener('visibilitychange',()=>recoverReceiptTransport({early:document.hidden}));
@@ -1795,11 +1797,21 @@ function scheduleCountdown(runId) {
         return;
       }
 
-      if (activeReceiptOwner) ensureOwnedReceipt(activeReceiptOwner);
-      else {
-      void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
+      // A countdown is only preparation. Both existing start routes wait
+      // until the game has entered an actual playable session.
+      if (!activeReceiptOwner && rankingClient && activePlayerName) {
+        void rankingClient.startPlay({
+          displayName: activePlayerName,
+          modeId: activeMode.id
+        }).catch((error) => console.error(error));
       }
-            message.textContent = t('盤面に沿って斜めにフリック');
+
+      if (activeReceiptOwner) ensureOwnedReceipt(activeReceiptOwner);
+      else if (legacyStartCapture.enabled) legacyStartCapture.recordStart();
+      else {
+        void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
+      }
+      message.textContent = t('盤面に沿って斜めにフリック');
       canvas.focus({ preventScroll: true });
       return;
     }
@@ -1876,20 +1888,13 @@ async function startRound() {
     return;
   }
 
-  // プレイ開始時に名前だけでプレイ回数を1回増やす。
-  // 通信に失敗してもゲーム自体は開始し、結果画面で送信を再試行できる。
+  // 名前とモードを先に確定するが、受付への送信はプレイが始まってから。
   activePlayTicket = null;
   activeRankingRun = captureRankingRun(roundPlayerName, roundMode.id);
   activeReceiptOwner = null;
   if (START_RECEIPT_BATCH_V2 && getReceiptRuntime()) {
     activeReceiptOwner=normalizeReceiptOwner({kind:'receipt-v2', id:crypto.randomUUID(), startedAt:0,
       displayName:activeRankingRun?.displayName??null, submissionId:activeRankingRun?.submissionId??null},roundMode.id);
-  }
-  if (!activeReceiptOwner && rankingClient && roundPlayerName) {
-    void rankingClient.startPlay({
-      displayName: roundPlayerName,
-      modeId: roundMode.id
-    }).catch((error) => console.error(error));
   }
   setStartPending(false);
 
