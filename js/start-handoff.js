@@ -19,14 +19,21 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       return {key, raw, row, batch:true};
   }
   let busy, cached, attempt = 0, dirty = false;
-  let retryTimer, loadFailures = 0, disposed = false;
+  let retryTimer, loadFailures = 0, scanFailures = 0, disposed = false;
   // Only known pending rows trigger a timer. Wait longer after each failed
   // load; visibility and frequent plays cannot bypass a scheduled retry.
   function deferLoad() {
     cached = undefined;
     attempt += 1;
+    scheduleRetry(Math.min(5 * 60_000, 15_000 * 2 ** Math.min(loadFailures++, 5)));
+  }
+  function deferScan() {
+    const delays = [15_000, 30_000, 60_000];
+    scheduleRetry(delays[scanFailures]);
+    scanFailures = Math.min(scanFailures + 1, delays.length - 1);
+  }
+  function scheduleRetry(delay) {
     if (disposed || retryTimer !== undefined || typeof host.setTimeout !== 'function') return;
-    const delay = Math.min(5 * 60_000, 15_000 * 2 ** Math.min(loadFailures++, 5));
     retryTimer = host.setTimeout(() => {
       retryTimer = undefined;
       void resume();
@@ -59,30 +66,36 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
   }
   const permitted = enabled && host.location?.origin === origin;
   function pending() {
+    const rows = [], unreadable = new Set();
     try {
-      return Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(owned).flatMap(key => {
-        const row = parse(key, storage.getItem(key));
-        return row ? [row] : [];
-      });
-    } catch { return []; }
+      for (const key of Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(owned)) {
+        let raw;
+        try { raw = storage.getItem(key); }
+        catch { unreadable.add(key); continue; }
+        const row = parse(key, raw);
+        if (row) rows.push(row);
+      }
+    } catch { /* Keep the established whole-store-denied backup route. */ }
+    return {rows, unreadable};
   }
   function resume() {
     if (!permitted || disposed) return Promise.resolve();
     persistWaiting();
     if (retryTimer !== undefined || host.navigator?.onLine === false) return Promise.resolve();
     if (busy) { dirty = true; return busy; }
-    if (!backup && !pending().length) return Promise.resolve();
+
     busy = Promise.resolve().then(async () => {
       async function durablePending() {
         await Promise.all([...backupWrites.values()]);
-        const local = pending();
+        const {rows:local,unreadable} = pending();
+        const isReadable = x => !unreadable.has(x.key) && !unreadable.has((x.batch ? prefix : staged) + x.row.id);
         if (!backup) {
           const keys = new Set(local.map(x => x.key));
-          return local.filter(x => !keys.has((x.batch ? prefix : staged) + x.row.id));
+          return {queued:local.filter(x => isReadable(x) && !keys.has((x.batch ? prefix : staged) + x.row.id)), incomplete:unreadable.size>0};
         }
         const stores = await Promise.allSettled([prefix, staged].map(key => Promise.resolve().then(() => backup.list(key))));
         // A partial read can hide the same ID in the other route. Retry without acknowledging either copy.
-        if (stores.some(result => result.status !== 'fulfilled')) return [];
+        if (stores.some(result => result.status !== 'fulfilled')) return null;
         const unique = new Map(local.map(x => [x.key, x]));
         const conflicts = new Set();
         for (const {key, raw} of stores.flatMap(result => result.status === 'fulfilled' ? result.value : [])) {
@@ -91,15 +104,23 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           if (!unique.has(key)) unique.set(key, item);
           else if (unique.get(key).raw !== raw) { conflicts.add(key); unique.delete(key); }
         }
-        return [...unique.values()].filter(x => {
+        const queued = [...unique.values()].filter(x => {
           const other = (x.batch ? prefix : staged) + x.row.id;
-          return !unique.has(other) && !conflicts.has(other);
+          return isReadable(x) && !unique.has(other) && !conflicts.has(other);
         });
+        return {queued, incomplete:unreadable.size>0};
       }
       do {
         dirty = false;
-        const queued = await durablePending();
-        if (!queued.length) continue;
+        const state = await durablePending();
+        if (state === null) { deferScan(); return; }
+        const {queued} = state;
+        let {incomplete} = state;
+        if (!queued.length) {
+          if (incomplete) { deferScan(); return; }
+          scanFailures = 0;
+          continue;
+        }
         // After a transient failure use a different import URL; browsers
         // can cache the rejection for that module in this document.
         let mod;
@@ -120,7 +141,9 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
             // The first scan precedes the module import. Another tab can
             // acknowledge a receipt during that wait, or a different route
             // can become visible. Probe the two exact keys under one ID lock.
-            const backed = backup ? (await Promise.all([key, other].map(k => backup.list(k)))).flat() : [];
+            let backed;
+            try { backed = backup ? (await Promise.all([key, other].map(k => backup.list(k)))).flat() : []; }
+            catch { incomplete = true; return; }
             if (backed.some(entry => entry.key === other ||
                 (entry.key === key && entry.raw !== raw))) return;
             let local, otherLocal;
@@ -128,7 +151,11 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
               local = storage.getItem(key);
               otherLocal = storage.getItem(other);
             } catch {
-              // A denied LocalStorage must not prevent a verified backup from transferring.
+              // Preserve verified backup recovery if the whole store is disabled.
+              // A readable store with a failed key lookup may still have a twin.
+              let accessible = false;
+              try { accessible = Number.isSafeInteger(storage.length); } catch {}
+              if (accessible) { incomplete = true; return; }
             }
             if ((local != null && local !== raw) || otherLocal != null) return;
             const inBackup = backed.some(entry => entry.key === key && entry.raw === raw);
@@ -154,6 +181,8 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
             else await handoff();
           } catch { /* Keep this receipt and allow independent starts to proceed. */ }
         }
+        if (incomplete) { deferScan(); return; }
+        scanFailures = 0;
       } while (dirty);
     }).catch(() => { cached = undefined; attempt += 1; }).finally(() => { busy = undefined; });
     return busy;
