@@ -7,7 +7,7 @@ const origin="https://chameleonjp-lab.github.io", same=origin+"/sainome/";
 const keyPrefix="chameleonjp-lab:pre-client-start:v1:sainome_300_seconds:";
 const expected=1796914799000;
 const sourceFiles=new Set(["start-capture.js","start-handoff.js","start-backup.js"]);
-const browser=await engine.launch(engine===chromium&&process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH,args:["--no-sandbox"]}:{});
+const browser=await engine.launch(engine===chromium&&process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH,args:["--no-sandbox"]}:{executablePath:process.env.WEBKIT_PATH});
 try {
  const context=await browser.newContext({serviceWorkers:"block"});
  const seen=[];
@@ -137,4 +137,51 @@ try {
  await samePage.clock.runFor(60000);
  assert.equal(seen.length,2);
  console.log(engine.name()+": 300s record survives network failure and old module in the same tab; retry 15s then 30s");
+ await samePage.close();
+ receiver='offline';
+ const beforeStorage=blockedImports;
+ const withReceipt=await context.newPage();await withReceipt.goto(same);await withReceipt.waitForFunction(()=>window.capture);
+ await withReceipt.evaluate(at=>{Date.now=()=>at;window.capture.recordStart();},expected);
+ for(let i=0;i<100&&blockedImports===beforeStorage;i++)await new Promise(r=>setTimeout(r,20));
+ assert.equal(blockedImports,beforeStorage+1);
+ const originalId=await withReceipt.evaluate(async()=>{
+   const open=indexedDB.open('chameleonjp-lab:pre-client-start-backup:v1:sainome_300_seconds');
+   const db=await new Promise((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   try {
+     const rows=await new Promise((resolve,reject)=>{
+       const r=db.transaction('receipts').objectStore('receipts').getAll();
+       r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+     });
+     return JSON.parse(rows[0]).id;
+   }finally{db.close();}
+ });
+ await withReceipt.close();receiver='current';
+ const fault=await context.newPage();
+ await fault.addInitScript(()=>{
+   const original=window.indexedDB;let allow=false;
+   Object.defineProperty(window,'indexedDB',{configurable:true,get(){
+     if(!allow)throw new DOMException('temporary read denial','SecurityError');
+     return original;
+   }});
+   window.restoreIndexedDB=()=>{allow=true;};
+   const native=window.setTimeout.bind(window);
+   window.setTimeout=(fn,ms,...args)=>{
+     if(ms===15000&&!window.runStartStorageRetry){window.runStartStorageRetry=()=>fn(...args);return 0;}
+     return native(fn,ms,...args);
+   };
+ });
+ await fault.goto(same);await fault.waitForFunction(()=>window.capture);
+ await fault.waitForFunction(()=>typeof window.runStartStorageRetry==='function',null,{timeout:3500});
+ await fault.evaluate(()=>{window.restoreIndexedDB();window.dispatchEvent(new Event('online'));});
+ await fault.waitForTimeout(100);
+ assert.equal(seen.length,2,'recovering storage or going online cannot bypass the current retry');
+ await fault.evaluate(()=>window.runStartStorageRetry());
+ for(let i=0;i<100&&seen.length===2;i++)await new Promise(r=>setTimeout(r,20));
+ assert.equal(seen.length,3);
+ assert.deepEqual(seen[2],{slug:'sainome_300_seconds',id:originalId,startedAt:expected,legacyOwned:true});
+ await fault.reload();await fault.waitForFunction(()=>window.capture);
+ await fault.evaluate(()=>{window.restoreIndexedDB();window.runStartStorageRetry?.();});
+ await fault.waitForTimeout(150);
+ assert.equal(seen.length,3);
+ console.log(engine.name()+': temporary IndexedDB read denial on a cold reopen retries without minting IDs or losing the prior day');
 } finally {await browser.close();}
