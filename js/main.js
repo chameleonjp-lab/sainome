@@ -1809,7 +1809,7 @@ function scheduleCountdown(runId) {
       if (activeReceiptOwner) ensureOwnedReceipt(activeReceiptOwner);
       else if (legacyStartCapture.enabled) legacyStartCapture.recordStart();
       else {
-        void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
+        void import(/* @vite-ignore */ (globalThis.location?.origin === "https://chameleonjp.com" ? "https://chameleonjp.com/chameleonjp_lab/play-start.js" : "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js")).then(module => module.recordPlayStart("sainome_300_seconds")).catch(() => {});
       }
       message.textContent = t('盤面に沿って斜めにフリック');
       canvas.focus({ preventScroll: true });
