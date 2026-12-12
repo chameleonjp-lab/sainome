@@ -20,7 +20,7 @@ export function normalizeSainomeGameUrl(
   }
 
   if (
-    currentUrl.origin !== canonicalUrl.origin
+    (currentUrl.origin !== canonicalUrl.origin && currentUrl.origin !== "https://chameleonjp.com")
     || currentUrl.pathname !== canonicalUrl.pathname
     || !currentUrl.searchParams.has("v")
   ) {

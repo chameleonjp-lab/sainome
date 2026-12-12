@@ -5,7 +5,7 @@ import { makeStartHandoff } from "./start-handoff.js";
 // legacy start route: do not set batchMode or change ranking/API enrollment.
 export function createSainomeLegacyStartCapture({ host = globalThis, enabled = true } = {}) {
   const inactive = { enabled: false, recordStart: () => false, dispose: () => {} };
-  if (!enabled || host.location?.origin !== "https://chameleonjp-lab.github.io"
+  if (!enabled || !(host.location?.origin === "https://chameleonjp-lab.github.io" || host.location?.origin === "https://chameleonjp.com")
       || !["/sainome/", "/sainome/index.html"].includes(host.location?.pathname)
       || typeof host.crypto?.randomUUID !== "function") return inactive;
   // The storage getter itself can throw. Retain the same start in the
@@ -21,7 +21,7 @@ export function createSainomeLegacyStartCapture({ host = globalThis, enabled = t
     slug: "sainome_300_seconds", host, storage, enabled, backup: createStartBackup(host, "sainome_300_seconds"),
     newId: () => host.crypto.randomUUID(), now: () => Date.now(),
     load(attempt) {
-      const path = "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js";
+      const path = host.location.origin + "/chameleonjp_lab/play-start.js";
       return import(/* @vite-ignore */ (attempt ? path + "?sainome-resume=" + attempt : path));
     },
   });
