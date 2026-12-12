@@ -19,6 +19,7 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       return {key, raw, row, batch:true};
   }
   let busy, cached, attempt = 0, dirty = false;
+  let storageRetry, storageFailures = 0;
   let retryTimer, loadFailures = 0, scanFailures = 0, disposed = false;
   // Only known pending rows trigger a timer. Wait longer after each failed
   // load; visibility and frequent plays cannot bypass a scheduled retry.
@@ -43,15 +44,42 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
     disposed = true;
     if (retryTimer !== undefined) host.clearTimeout?.(retryTimer);
     retryTimer = undefined;
+    if (storageRetry !== undefined) host.clearTimeout?.(storageRetry);
+    storageRetry = undefined;
   }
   // A failed first write must not discard the UUID/time in the live tab.
   const awaitingStorage = new Map();
   const backupWrites = new Map();
+  const storageConflicts = new Set();
+  function armStorageRetry() {
+    const recoverable = [...awaitingStorage.keys()].filter(key => !storageConflicts.has(key));
+    if (!recoverable.length) {
+      if (storageRetry !== undefined) host.clearTimeout?.(storageRetry);
+      storageRetry = undefined;
+      storageFailures = 0;
+      return;
+    }
+    if (disposed || storageRetry !== undefined || typeof host.setTimeout !== 'function' ||
+        !recoverable.some(key => !backupWrites.has(key))) return;
+    storageRetry = host.setTimeout(() => {
+      storageRetry = undefined;
+      storageFailures = Math.min(storageFailures + 1, 6);
+      // Saving locally is useful even offline; do not short-cut the network backoff.
+      void resume();
+    }, Math.min(60_000, 1000 * 2 ** storageFailures));
+  }
   function persistWaiting() {
     for (const [key, raw] of awaitingStorage) {
+      if (storageConflicts.has(key)) continue;
       try {
         const existing = storage.getItem(key);
         if (existing === null) storage.setItem(key, raw);
+        // A readable same-key conflict is not a temporary denial. Preserve
+        // that durable record as-is, rather than poll or route this copy.
+        if (existing !== null && existing !== raw) {
+          storageConflicts.add(key);
+          continue;
+        }
         if (storage.getItem(key) === raw) awaitingStorage.delete(key);
       } catch { /* Keep the exact row until storage is writable again. */ }
       if (backup && awaitingStorage.has(key) && !backupWrites.has(key)) {
@@ -59,10 +87,14 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         // until a durable transaction completes, and never mint a new ID.
         const write = Promise.resolve().then(() => backup.put(key, raw)).then(() => {
           if (awaitingStorage.get(key) === raw) awaitingStorage.delete(key);
-        }).catch(() => {}).finally(() => backupWrites.delete(key));
+        }).catch(() => {}).finally(() => {
+          backupWrites.delete(key);
+          armStorageRetry();
+        });
         backupWrites.set(key, write);
       }
     }
+    armStorageRetry();
   }
   const permitted = enabled && origins.includes(host.location?.origin);
   function pending() {
