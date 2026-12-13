@@ -26,6 +26,8 @@ function confirmsFinish(answer,owner,score) {
     && Number.isSafeInteger(answer.result_first_score) && answer.result_first_score>=0
     && Number.isSafeInteger(answer.result_best_score) && answer.result_best_score<=100000000
     && answer.result_best_score>=Math.max(score,answer.result_first_score)
+    // finish_receipt_v2 sets best_score to this score whenever it reports a new best.
+    && (!answer.is_new_best || answer.result_best_score===score)
     && Number.isSafeInteger(answer.result_play_count) && answer.result_play_count>=1
     && typeof answer.is_first_play==='boolean' && typeof answer.is_new_best==='boolean';
 }
