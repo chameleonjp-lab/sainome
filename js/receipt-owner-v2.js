@@ -17,6 +17,19 @@ export function normalizeReceiptOwner(value, modeId=MODE) {
     displayName:name,submissionId:value.submissionId});
 }
 
+// finish_v2 echoes the display name, not the submitted score or IDs.
+// A high score already held by this player can exceed the current result.
+function confirmsFinish(answer,owner,score) {
+  return answer?.status==='accepted' && answer.accepted===true
+    && answer.result_display_name===owner.displayName
+    && typeof answer.result_normalized_name==='string' && answer.result_normalized_name.trim()!==''
+    && Number.isSafeInteger(answer.result_first_score) && answer.result_first_score>=0
+    && Number.isSafeInteger(answer.result_best_score) && answer.result_best_score<=100000000
+    && answer.result_best_score>=Math.max(score,answer.result_first_score)
+    && Number.isSafeInteger(answer.result_play_count) && answer.result_play_count>=1
+    && typeof answer.is_first_play==='boolean' && typeof answer.is_new_best==='boolean';
+}
+
 export function createReceiptResultQueue({storage,finish,report=()=>{},now=Date.now}) {
   let active;
   const waits=new Map();
@@ -70,11 +83,12 @@ export function createReceiptResultQueue({storage,finish,report=()=>{},now=Date.
           if (tried>=10)break;
           tried+=1;
           const answer=await finish({id:owner.id,submissionId:owner.submissionId,score:item.score});
-          if(answer?.status==='accepted') {
+          if(confirmsFinish(answer,owner,item.score)) {
             if(storage.getItem(key)===raw)storage.removeItem(key);
             waits.delete(key);continue;
           }
-          if(answer?.status==='invalid') {
+          if(answer?.status==='invalid' && answer.accepted!==true
+              && ['invalid_input','receipt_owner','result_conflict','result_identity_conflict'].includes(answer.reason)) {
             if(storage.getItem(key)===raw)storage.setItem(key,JSON.stringify({...item,terminal:true}));
             waits.delete(key);report(new Error(answer.reason??'Receipt rejected'));continue;
           }
