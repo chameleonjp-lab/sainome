@@ -4,7 +4,7 @@ import { describeBestOutcome, BEST_OUTCOMES } from '../js/best-records.js';
 import { SUPPORTED_LANGUAGES } from '../js/language-options.js';
 import { createHomeShareContent, createResultShareContent, shareOnX } from '../js/result-share.js';
 
-const pageUrl = 'https://chameleonjp-lab.github.io/sainome/';
+const pageUrl = 'https://chameleonjp.com/sainome/';
 // Conservative weighted bound: URL counts as 23; non-Latin/Cyrillic symbols count double.
 // This may over-count some punctuation but never relies on JS UTF-16 string length.
 const bound = content => [...content.text.replace(pageUrl, 'x'.repeat(23))]

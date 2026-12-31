@@ -60,7 +60,7 @@ async function checkShareButton(page, selector, { language, screen, engine, scre
   const intent = new URL(await page.evaluate(() => globalThis.__shareIntents.at(-1)));
   assert.equal(intent.origin, 'https://x.com');
   assert.equal(intent.pathname, '/intent/post');
-  assert.match(intent.searchParams.get('text'), /https:\/\/chameleonjp-lab\.github\.io\/sainome\//);
+  assert.match(intent.searchParams.get('text'), /https:\/\/chameleonjp\.com\/sainome\//);
   if (screen === 'result') {
     assert.ok(intent.searchParams.get('text').includes(await page.locator('#result-score').textContent()), 'shares displayed current score');
   }
@@ -120,7 +120,7 @@ async function checkShareAcceptance(page, languages, engine) {
   await page.evaluate(() => { globalThis.__blockSharePopup = true; });
   await page.locator('#home-share-button').tap();
   await page.waitForFunction(() => document.querySelector('#home-share-status').textContent.includes('コピーしました'));
-  assert.match(await page.evaluate(() => globalThis.__shareCopies.at(-1)), /https:\/\/chameleonjp-lab\.github\.io\/sainome\//);
+  assert.match(await page.evaluate(() => globalThis.__shareCopies.at(-1)), /https:\/\/chameleonjp\.com\/sainome\//);
   await page.evaluate(() => { globalThis.__blockSharePopup = false; });
 }
 module.exports = { checkShareAcceptance };

@@ -3,7 +3,7 @@ import {createRequire} from "node:module";
 import {readFile} from "node:fs/promises";
 const {chromium,webkit}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PACKAGE||"playwright");
 const engine=process.env.BROWSER_ENGINE==="webkit"?webkit:chromium;
-const origin="https://chameleonjp-lab.github.io", same=origin+"/sainome/";
+const origin="https://chameleonjp.com", same=origin+"/sainome/";
 const keyPrefix="chameleonjp-lab:pre-client-start:v1:sainome_300_seconds:";
 const expected=1796914799000;
 const databaseName='chameleonjp-lab:pre-client-start-backup:v1:sainome_300_seconds';

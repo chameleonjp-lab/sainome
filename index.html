@@ -2,18 +2,46 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
+<script>
+(() => {
+  if (location.origin !== 'https://chameleonjp-lab.github.io') return;
+  window.stop();
+  const target = new URL('https://chameleonjp.com/sainome/');
+  const query = new URLSearchParams(location.search);
+  const lang = query.get('lang');
+  if (['ja','en','es','pt-BR','zh-Hans','fr','de','ko','ru','it','zh-Hant','id','tr','vi','th'].includes(lang))
+    target.searchParams.set('lang', lang);
+  for (const key of ['mode','difficulty','course','tab','metric']) {
+    const value = query.get(key);
+    if (value && /^[a-zA-Z0-9_-]{1,64}$/.test(value)) target.searchParams.set(key, value);
+  }
+
+  let moved = false;
+  function move() {
+    if (moved) return;
+    moved = true;
+    location.replace(target.href);
+  }
+  // Only the existing sender can flush previously queued starts.
+  setTimeout(move, 1500);
+  import('/chameleonjp_lab/migration-retry.mjs')
+    .then(module => module.retryPending())
+    .then(result => result.pending ? setTimeout(move, 700) : move(), move);
+})();
+</script>
+<noscript><meta http-equiv="refresh" content="0;url=https://chameleonjp.com/sainome/"></noscript>
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
   <meta name="theme-color" content="#0b1018">
   <meta name="sainome-release" content="20260818-direct-ranking-v1">
-  <link rel="canonical" href="https://chameleonjp-lab.github.io/sainome/">
+  <link rel="canonical" href="https://chameleonjp.com/sainome/">
   <title data-i18n>サイノメ</title>
   <meta name="description" content="サイコロを転がして上面の数字を変え、その数字以上の個数を縦横につないで消す3Dブラウザパズル。300秒でできるだけ高いスコアを目指します。">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="サイノメ">
   <meta property="og:title" content="サイノメ">
   <meta property="og:description" content="サイコロを転がし、上面の目と同じ数以上を縦横につなげて消す、300秒の3Dブラウザパズルゲームです。">
-  <meta property="og:url" content="https://chameleonjp-lab.github.io/sainome/">
-  <meta property="og:image" content="https://chameleonjp-lab.github.io/sainome/assets/sainome-ogp.jpg">
+  <meta property="og:url" content="https://chameleonjp.com/sainome/">
+  <meta property="og:image" content="https://chameleonjp.com/sainome/assets/sainome-ogp.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="672">
@@ -21,7 +49,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="サイノメ">
   <meta name="twitter:description" content="サイコロを転がし、上面の目と同じ数以上を縦横につなげて消す、300秒の3Dブラウザパズルゲームです。">
-  <meta name="twitter:image" content="https://chameleonjp-lab.github.io/sainome/assets/sainome-ogp.jpg">
+  <meta name="twitter:image" content="https://chameleonjp.com/sainome/assets/sainome-ogp.jpg">
   <meta name="twitter:image:alt" content="サイノメ — 300秒の3Dサイコロパズル">
   <link rel="stylesheet" href="./css/style.css?v=20260818-direct-ranking-v1">
   <script type="importmap">
@@ -32,7 +60,7 @@
     }
   }
   </script>
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoGame","name":"サイノメ","description":"サイコロを転がして上面の数字を変え、その数字以上の個数を縦横につないで消す3Dブラウザパズル。300秒でできるだけ高いスコアを目指します。","url":"https://chameleonjp-lab.github.io/sainome/","inLanguage":"ja","gamePlatform":"Web browser","genre":"サイコロパズル"}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoGame","name":"サイノメ","description":"サイコロを転がして上面の数字を変え、その数字以上の個数を縦横につないで消す3Dブラウザパズル。300秒でできるだけ高いスコアを目指します。","url":"https://chameleonjp.com/sainome/","inLanguage":"ja","gamePlatform":"Web browser","genre":"サイコロパズル"}</script>
 </head>
 <body>
   <main id="app" class="app" data-screen="home">
@@ -111,7 +139,7 @@
         <div class="home-actions">
           <button id="start-button" class="primary-button" type="button" data-i18n>ゲーム開始</button>
           <button id="tutorial-button" class="secondary-button" type="button" data-i18n>遊び方を見る</button>
-          <a id="home-ranking-link" class="lab-link" href="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=sainome_300_seconds" data-i18n>ランキング</a>
+          <a id="home-ranking-link" class="lab-link" href="https://chameleonjp.com/chameleonjp_lab/ranking.html?game=sainome_300_seconds" data-i18n>ランキング</a>
           <button id="home-share-button" class="share-button home-share-button" type="button" data-i18n>Xでシェア</button>
         </div>
         <p id="home-share-status" class="result-share-status home-share-status" role="status" aria-live="polite"></p>
@@ -135,7 +163,7 @@
         <a
           id="home-lab-link"
           class="lab-link home-lab-link"
-          href="https://chameleonjp-lab.github.io/chameleonjp_lab/"
+          href="https://chameleonjp.com/chameleonjp_lab/"
           data-i18n
         >他のゲームで遊ぶ</a>
       </section>
@@ -234,14 +262,14 @@
           <div><dt data-i18n>消した数</dt><dd id="result-cleared">0</dd></div>
         </dl>
         <div class="result-actions">
-          <a id="result-ranking-link" class="lab-link" href="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=sainome_300_seconds" data-i18n>ランキング</a>
+          <a id="result-ranking-link" class="lab-link" href="https://chameleonjp.com/chameleonjp_lab/ranking.html?game=sainome_300_seconds" data-i18n>ランキング</a>
           <button id="result-share-button" class="share-button" type="button" data-i18n>Xでシェア</button>
           <button id="replay-button" class="primary-button" type="button" data-i18n>もう一度</button>
           <button id="result-home-button" class="secondary-button" type="button" data-i18n>ホームへ</button>
           <a
             id="result-lab-link"
             class="lab-link result-lab-link"
-            href="https://chameleonjp-lab.github.io/chameleonjp_lab/"
+            href="https://chameleonjp.com/chameleonjp_lab/"
             data-i18n
           >実験場へ戻る</a>
         </div>
@@ -319,7 +347,7 @@
   <script type="module" src="./js/main.js?v=20260818-direct-ranking-v1"></script>
 <script>
 if (globalThis.location?.origin === "https://chameleonjp.com") {
-  for (const link of document.querySelectorAll('a[href^="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html"], a[href="https://chameleonjp-lab.github.io/chameleonjp_lab/"]')) {
+  for (const link of document.querySelectorAll('a[href^="https://chameleonjp.com/chameleonjp_lab/ranking.html"], a[href="https://chameleonjp.com/chameleonjp_lab/"]')) {
     link.href = location.origin + link.pathname + link.search + link.hash;
   }
 }
