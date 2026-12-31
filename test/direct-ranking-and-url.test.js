@@ -37,14 +37,14 @@ test('conflicting local payload cannot be sent with the same receipt ID', async 
 });
 
 test('uses the canonical public Sainome URL', () => {
-  assert.equal(SAINOME_GAME_URL, 'https://chameleonjp-lab.github.io/sainome/');
+  assert.equal(SAINOME_GAME_URL, 'https://chameleonjp.com/sainome/');
 });
 
 test('removes only the release query parameter from the public URL', () => {
   let replaced = null;
   const changed = normalizeSainomeGameUrl(
     {
-      href: 'https://chameleonjp-lab.github.io/sainome/?v=old&sainome-test=release#panel'
+      href: 'https://chameleonjp.com/sainome/?v=old&sainome-test=release#panel'
     },
     {
       state: { source: 'test' },

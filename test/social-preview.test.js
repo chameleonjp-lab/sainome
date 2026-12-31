@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const gameUrl = 'https://chameleonjp-lab.github.io/sainome/';
+const gameUrl = 'https://chameleonjp.com/sainome/';
 const imageUrl = new URL('assets/sainome-ogp.jpg', gameUrl).href;
 
 function metadata(html) {

@@ -8,7 +8,7 @@ const req=createRequire(import.meta.url);
 const {chromium,webkit}=req(process.env.PLAYWRIGHT_PACKAGE||'playwright');
 const engine=process.env.BROWSER_ENGINE==='webkit'?webkit:chromium;
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-const origin='https://chameleonjp-lab.github.io', base='/sainome/';
+const origin='https://chameleonjp.com', base='/sainome/';
 const threePrefix='https://cdn.jsdelivr.net/npm/three@0.185.1/';
 const types={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'};
 const browser=await engine.launch(engine===chromium?{

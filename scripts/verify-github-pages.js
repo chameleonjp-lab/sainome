@@ -46,8 +46,8 @@ requireText(indexHtml, 'id="result-ranking-error-detail"', 'ranking error detail
 requireText(indexHtml, 'Xでシェア', 'home share button');
 requireText(indexHtml, 'Xでシェア', 'result share button');
 
-const previewImageUrl = 'https://chameleonjp-lab.github.io/sainome/assets/sainome-ogp.jpg';
-requireText(indexHtml, '<meta property="og:url" content="https://chameleonjp-lab.github.io/sainome/">', 'social preview URL');
+const previewImageUrl = 'https://chameleonjp.com/sainome/assets/sainome-ogp.jpg';
+requireText(indexHtml, '<meta property="og:url" content="https://chameleonjp.com/sainome/">', 'social preview URL');
 requireText(indexHtml, `<meta property="og:image" content="${previewImageUrl}">`, 'social preview image');
 requireText(indexHtml, '<meta name="twitter:card" content="summary_large_image">', 'social preview card');
 requireText(indexHtml, `<meta name="twitter:image" content="${previewImageUrl}">`, 'social preview Twitter image');
